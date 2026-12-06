@@ -4,7 +4,7 @@ import { VIEW_CATALOG } from "../views/catalog";
 import { MODAL_CATALOG, openModal, type ModalGroup } from "../ui/modal-catalog";
 
 const VALID_SIDES = ["main", "left", "right"] as const;
-const VALID_GROUPS_FOR_VIEW = ["追踪", "阅读", "整理"] as const;
+const VALID_GROUPS_FOR_VIEW = ["首页", "追踪", "阅读", "整理"] as const;
 const VALID_GROUPS: ModalGroup[] = [
 	"整理",
 	"重组",

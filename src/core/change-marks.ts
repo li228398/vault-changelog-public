@@ -4,6 +4,7 @@
 // 这样可以在 node 环境里直接单测，不必 mock 编辑器。
 
 import { diffLinesStructured, type DiffHunk } from "../backends/diff";
+import { CHANGE_MARKS_MAX_LINES, countLines } from "../backends/diff-guards";
 
 /** 一段连续的新增 / 修改行（0-based 行号，含端点）。 */
 export interface MarkRange {
@@ -90,6 +91,10 @@ export function computeAddedRanges(
 	current: string,
 	lines: number,
 ): MarkRange[] {
+	// E-2b（2026-12-06）：这条路径每次编辑器输入都会跑（change-ruler / editor-diff 共用），
+	// 超大文档上做全量行 diff 会直接卡输入。超过护栏就按「没有基线」处理：不画标记、返回空。
+	// 用 countLines 而不是 split 再取 length，避免为了判规模先分配一遍整篇行数组。
+	if (Math.max(lines, countLines(baseline), countLines(current)) > CHANGE_MARKS_MAX_LINES) return [];
 	const hunks = diffLinesStructured(baseline, current);
 	const baselineLines = baseline.replace(/\r\n/g, "\n").split("\n");
 	// 每行 → 是否重复块（移动 / 复制自同篇）

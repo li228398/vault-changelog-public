@@ -3,6 +3,10 @@
 // 注意：本文件仅 `import type { VaultChangelog }`（类型导入，无运行时循环依赖）。
 import { Editor, MarkdownView, MarkdownFileInfo, Notice, TFile } from "obsidian";
 import type VaultChangelog from "../main";
+import { buildRepoDigest } from "../core/repo-digest";
+import { copyTextToClipboard } from "../ui/underline-menu";
+import { monthKey } from "../utils/date";
+import { swallow } from "../core/swallow";
 import { AI_SEARCH_VIEW_TYPE } from "../views/ai-search-view";
 import { KNOWLEDGE_MAP_VIEW_TYPE } from "../views/knowledge-map-view";
 import { OUTLINE_BY_DATE_VIEW_TYPE } from "../views/outline-by-date-view";
@@ -20,6 +24,7 @@ import {
 	STAGING_VIEW_TYPE,
 	CAPTURE_INBOX_VIEW_TYPE,
 	TASK_CENTER_VIEW_TYPE,
+	HOME_VIEW_TYPE,
 	DOC_DUP_VIEW_TYPE,
 	SYNC_REFS_VIEW_TYPE,
 	CHANNEL_VIEW_TYPE,
@@ -111,6 +116,11 @@ export function registerCommands(plugin: VaultChangelog): void {
 	});
 	// ── 视图打开类 ───────────────────────────────────────────────
 	plugin.addCommand({
+		id: "open-home",
+		name: "更好的仓库：打开首页",
+		callback: () => void plugin.activateView(HOME_VIEW_TYPE).catch(() => {}),
+	});
+	plugin.addCommand({
 		id: "open-changelog-panel",
 		name: "更好的仓库：打开变动面板（右侧栏）",
 		callback: () => void plugin.activateView(PANEL_VIEW_TYPE, "right").catch(() => {}),
@@ -167,7 +177,7 @@ export function registerCommands(plugin: VaultChangelog): void {
 	});
 	plugin.addCommand({
 		id: "open-task-center",
-		name: "更好的仓库：打开任务中心（全局待办）",
+		name: "更好的仓库：打开全局中枢（全局待办 + 三插件概览）",
 		callback: () => void plugin.activateView(TASK_CENTER_VIEW_TYPE).catch(() => {}),
 	});
 
@@ -1011,6 +1021,24 @@ export function registerCommands(plugin: VaultChangelog): void {
 		id: "domain-variants",
 		name: "更好的仓库：领域变体体检（只写词表别名，正文不动）",
 		callback: () => new DomainVariantsModal(plugin.app, plugin).open(),
+	});
+	// VC-R4（R-E 变动叙事）：复制本月仓库脉搏摘要到剪贴板，不占视图、不依赖看板是否打开。
+	plugin.addCommand({
+		id: "copy-repo-digest",
+		name: "更好的仓库：复制仓库脉搏摘要（本月仓库变化一句话）",
+		callback: async () => {
+			try {
+				const now = new Date();
+				const month = monthKey(now);
+				const changes = (await plugin.getApi().getFileChanges({ month })) ?? [];
+				const digest = buildRepoDigest({ changes, month, todayISO: dateKey(now) });
+				const ok = await copyTextToClipboard(digest.text);
+				new Notice(ok ? "仓库脉搏摘要已复制到剪贴板" : "复制失败，请检查浏览器剪贴板权限", 5000);
+			} catch (e) {
+				swallow("commands/copy-repo-digest", e);
+				new Notice("复制仓库脉搏失败，详情见控制台", 5000);
+			}
+		},
 	});
 }
 

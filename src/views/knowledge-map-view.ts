@@ -3,7 +3,7 @@
 // + ④ 领域生命周期分析（生命周期堆叠条 + 下一层级关键词展开 + 趋势线）。
 // 分类骨架：以设置项 kmTagRoots（默认「关键词」，可多根如「文章」）开头的标签（根后第1层=领域，第2层=关键词）。
 // 设计来源：文档储存/2026-10-08/知识地图视图-设计方案.md (v3.1)。
-import { ItemView, WorkspaceLeaf, TFile, Platform } from "obsidian";
+import { ItemView, WorkspaceLeaf, TFile, Platform, Notice } from "obsidian";
 import type VaultChangelog from "../main";
 import { getNoteTags, getNoteWordCount, getReadingStatus } from "../reading-status";
 import {
@@ -125,6 +125,9 @@ export class KnowledgeMapView extends ItemView {
 	private closed = false;
 	private rendering = false;
 	private pendingRefresh = false;
+	// 输入指纹：与标签树同策（01-5 同构问题），没变就不重画
+	private lastSig: string | null = null;
+	private forceNext = true;
 	// 展开态（跨重渲染保留，避免重置）
 	private expandedDomains = new Set<string>(); // card.key
 	private expandedKeywords = new Map<string, Set<string>>(); // domainKey -> keywordKey set
@@ -222,13 +225,27 @@ export class KnowledgeMapView extends ItemView {
 		  /* noop */
 		  swallow('views/knowledge-map-view:silent', e)
 		}
+		// 指纹比对：文件集合 + 每个文件的标签都没变，就不碰 DOM（01-5 同构问题）
+		const sig = this.inputSignature();
+		const isFirstPaint = this.lastSig === null;
+		if (!this.forceNext && sig === this.lastSig) return;
+		this.forceNext = false;
+		this.lastSig = sig;
+
 		this.rendering = true;
+		const scrollTop = root.scrollTop;
 		try {
-			root.empty();
-			const loading = root.createDiv({ cls: "vc-km-loading", text: "正在统计…" });
-			await new Promise((r) => requestAnimationFrame(() => r(null)));
-			loading.remove();
-			await this.render(root);
+			// 离屏构建后一次性替换，避免每次广播都空白一帧
+			const host = root.ownerDocument.createElement("div");
+			if (isFirstPaint && root.isConnected) {
+				root.empty();
+				root.createDiv({ cls: "vc-km-loading", text: "正在统计…" });
+				await new Promise((r) => requestAnimationFrame(() => r(null)));
+			}
+			await this.render(host);
+			if (this.closed || !this.rootEl) return;
+			root.replaceChildren(...Array.from(host.children));
+			root.scrollTop = scrollTop;
 		} finally {
 			this.rendering = false;
 			if (this.pendingRefresh) {
@@ -236,6 +253,15 @@ export class KnowledgeMapView extends ItemView {
 				this.refresh();
 			}
 		}
+	}
+
+	/** 渲染输入指纹：文件路径 + 标签集合（取 metadataCache，廉价）。 */
+	private inputSignature(): string {
+		const parts: string[] = [];
+		for (const f of this.app.vault.getMarkdownFiles()) {
+			parts.push(`${f.path}:${getNoteTags(this.app, f).join(",")}`);
+		}
+		return parts.join(";");
 	}
 
 	/** 反链反查：resolvedLinks 是 source→targets，这里反转为 target→入链数。 */
@@ -476,6 +502,18 @@ export class KnowledgeMapView extends ItemView {
 					}
 				}
 				if (!best) {
+					await this.app.workspace.openLinkText(path, "/", false);
+					return;
+				}
+				// BUG-06：最近 ≠ 对应。若最接近的快照离所选时间点超过 7 天，
+				// 直接打开它会让用户以为"这就是那天的版本"。改为打开当前文件并明示偏差。
+				const MAX_VERSION_DELTA_MS = 7 * 24 * 60 * 60 * 1000;
+				if (bestDelta > MAX_VERSION_DELTA_MS) {
+					const near = new Date(Date.parse(best.timestamp));
+					const nearLabel = Number.isNaN(near.getTime())
+						? String(best.timestamp)
+						: `${near.getFullYear()}-${String(near.getMonth() + 1).padStart(2, "0")}-${String(near.getDate()).padStart(2, "0")}`;
+					new Notice(`该时间点无快照，显示当前版本（最接近记录为 ${nearLabel}）`);
 					await this.app.workspace.openLinkText(path, "/", false);
 					return;
 				}
@@ -737,10 +775,14 @@ export class KnowledgeMapView extends ItemView {
 			attr: { title: "按笔记创建月份聚合；字号随文档数对数增长；点击词可跳转全局搜索该标签" },
 		});
 		if (months.length === 0) {
-			sec.createDiv({
-				cls: "vc-km-cloud-empty",
-				text: "暂无分类标签：给笔记挂「<根>/领域/关键词」标签后，这里会按文档数生成词云，并可用时间轴按月查看。",
-			});
+			sec.appendChild(
+				buildEmptyState({
+					icon: "cloud",
+					text: "暂无关键词词云",
+					sub: "给笔记挂「根/领域/关键词」标签后，这里按文档数生成，可按月查看。",
+					compact: true,
+				}),
+			);
 			return;
 		}
 		if (this.cloudMonth && !months.includes(this.cloudMonth)) this.cloudMonth = null;
@@ -766,10 +808,13 @@ export class KnowledgeMapView extends ItemView {
 			const items: KeywordCloudItem[] = computeKeywordCloud(notes, this.cloudMonth, this.kmRoots());
 			body.empty();
 			if (items.length === 0) {
-				body.createDiv({
-					cls: "vc-km-cloud-empty",
-					text: "该月份没有分类标签的笔记。",
-				});
+				body.appendChild(
+					buildEmptyState({
+						icon: "calendar-x",
+						text: "该月份没有分类标签的笔记",
+						compact: true,
+					}),
+				);
 				return;
 			}
 			body.addClass("vc-km-cloud-words");
@@ -881,10 +926,14 @@ export class KnowledgeMapView extends ItemView {
 			attr: { title: "统计同一篇笔记里同时出现的第 2 层关键词对；≥2 篇才算形成模式" },
 		});
 		if (pairs.length === 0) {
-			sec.createDiv({
-				cls: "vc-km-cooc-empty",
-				text: "暂无共现 ≥2 篇的关键词对：给笔记挂 `关键词/领域/关键词` 标签后，这里会显示常一起出现的组合。",
-			});
+			sec.appendChild(
+				buildEmptyState({
+					icon: "git-compare",
+					text: "暂无共现 ≥2 篇的关键词对",
+					sub: "同一篇里同时挂两个关键词，≥2 篇后这里会显示常一起出现的组合。",
+					compact: true,
+				}),
+			);
 			return;
 		}
 		const list = sec.createDiv({ cls: "vc-km-cooc-list" });
@@ -977,8 +1026,40 @@ export class KnowledgeMapView extends ItemView {
 		for (const kw of card.keywords) {
 			kwPanel.appendChild(this.renderKeywordRow(card.key, kw, notes));
 		}
-		if (card.keywords.length === 0 && !card.untagged) {
-			kwPanel.createDiv({ cls: "vc-km-kw-empty", text: "（该领域暂无第 2 层关键词）" });
+		// 2026-11-27：领域直属文件（只有第 1 层领域、无第 2 层关键词）此前在领域卡下完全不可见——
+		// 数据层把它们计入领域 docCount，但 renderKeywordFiles 只认 kwKey，UI 只渲染关键词行。
+		// 这里补一个「领域直属」分组，复用已算好的 notes + renderKmFileList，零额外全库扫描。
+		if (!card.untagged) {
+			const roots = this.kmRoots();
+			const direct: KmFileEntry[] = [];
+			for (const note of notes) {
+				const hasKw = note.tags.some(
+					(t) =>
+						domainOf(t, roots)?.toLowerCase() === card.key &&
+						!!keywordOf(t, roots),
+				);
+				if (hasKw) continue;
+				const inDomain = note.tags.some(
+					(t) => domainOf(t, roots)?.toLowerCase() === card.key,
+				);
+				if (!inDomain) continue;
+				const f = this.app.vault.getAbstractFileByPath(note.path);
+				if (f instanceof TFile) direct.push({ f, note });
+			}
+			if (direct.length) {
+				// renderKmFileList 会 empty(panel)，必须给它独立的子容器，不能传 kwPanel 本身
+				const directPanel = kwPanel.createDiv({ cls: "vc-km-direct-panel" });
+				const directHead = directPanel.createDiv({ cls: "vc-km-direct-head" });
+				directHead.createSpan({ text: `领域直属 · ${fmtCount(direct.length)} 篇` });
+				directHead.setAttribute(
+					"title",
+					"只有第 1 层领域标签、没有第 2 层关键词的文件（原先在领域卡下看不到）",
+				);
+				const directList = directPanel.createDiv({ cls: "vc-km-direct-list" });
+				this.renderKmFileList(directList, direct);
+			} else if (card.keywords.length === 0) {
+				kwPanel.appendChild(buildEmptyState({ icon: "tags", text: "该领域暂无第 2 层关键词", compact: true }));
+			}
 		}
 		// 「无领域」卡也允许展开看其文件
 		if (card.untagged) {
@@ -1075,7 +1156,7 @@ export class KnowledgeMapView extends ItemView {
 	private renderKmFileList(panel: HTMLElement, entries: KmFileEntry[]): void {
 		panel.empty();
 		if (entries.length === 0) {
-			panel.createDiv({ cls: "vc-km-kw-empty", text: "（无文件）" });
+			panel.appendChild(buildEmptyState({ icon: "file-x", text: "无文件", compact: true }));
 			return;
 		}
 		const st: KmFilePanelState = {

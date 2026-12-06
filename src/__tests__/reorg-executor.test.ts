@@ -95,4 +95,30 @@ describe("reorg-executor 保守版", () => {
 		expect(r.appended).toEqual(["b.md"]); // 链接仍写（指向可能日后续建的中心）
 		expect(r.backedUp.length).toBe(1); // 仅 b 备份，a 缺失跳过
 	});
+
+	it("B-3：中途写入失败 → 已改文件回滚原文，并在错误里带上回滚计数", async () => {
+		const fs = new Map<string, string>([
+			["a.md", "center"],
+			["b.md", "b-original"],
+			["c.md", "c-original"],
+			["d.md", "d-original"],
+		]);
+		const app = fakeApp(fs);
+		const rawWrite = app.vault.adapter.write;
+		app.vault.adapter.write = async (p: string, c: string) => {
+			if (p === "d.md") throw new Error("disk full");
+			return rawWrite(p, c);
+		};
+
+		await expect(executeReorg(ev("merge", ["a.md", "b.md", "c.md", "d.md"]), app)).rejects.toThrow(
+			/已回滚 2\/2/,
+		);
+		// b、c 已写入又被回滚，原文一字不差
+		expect(fs.get("b.md")).toBe("b-original");
+		expect(fs.get("c.md")).toBe("c-original");
+		// 失败的那个文件没被改
+		expect(fs.get("d.md")).toBe("d-original");
+		// 备份仍然保留（回滚失败的兜底）
+		expect([...fs.keys()].some((k) => k.startsWith(REORG_BACKUP_DIR + "/"))).toBe(true);
+	});
 });

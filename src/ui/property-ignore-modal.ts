@@ -1,5 +1,6 @@
 import { App, Modal, Setting } from "obsidian";
 import type { PropKind } from "../core/property-index";
+import { ModalShell } from "./modal-shell";
 
 const KIND_LABEL: Record<PropKind, string> = {
 	number: "数字",
@@ -18,7 +19,7 @@ interface Opts {
 }
 
 /** 属性浏览器「忽略设置」弹窗：按类型 / 按名称屏蔽属性。 */
-export class PropertyIgnoreModal extends Modal {
+export class PropertyIgnoreModal extends ModalShell {
 	private names: string[];
 	private kinds: PropKind[];
 
@@ -38,7 +39,7 @@ export class PropertyIgnoreModal extends Modal {
 		});
 
 		// ── 按类型忽略 ──
-		contentEl.createEl("h3", { text: "按类型忽略", cls: "vc-modal-section-title" });
+		contentEl.createDiv({ text: "按类型忽略", cls: "vc-modal-section-title" });
 		for (const kind of Object.keys(KIND_LABEL) as PropKind[]) {
 			new Setting(contentEl)
 				.setName(KIND_LABEL[kind])
@@ -55,7 +56,7 @@ export class PropertyIgnoreModal extends Modal {
 		}
 
 		// ── 按名称忽略 ──
-		contentEl.createEl("h3", { text: "按名称忽略", cls: "vc-modal-section-title" });
+		contentEl.createDiv({ text: "按名称忽略", cls: "vc-modal-section-title" });
 		let area: HTMLTextAreaElement;
 		const updateArea = () => {
 			area.value = this.names.join("\n");

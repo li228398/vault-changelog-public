@@ -3,6 +3,7 @@
 import type { WorkspaceLeaf } from "obsidian";
 import type VaultChangelog from "../main";
 import { ChangelogPanelView, PANEL_VIEW_TYPE } from "./changelog-panel-view";
+import { HomeView, HOME_VIEW_TYPE } from "./home/home-view";
 import { ChangelogDashboardView, DASHBOARD_VIEW_TYPE } from "./changelog-dashboard-view";
 import { ChangelogExplorerView, EXPLORER_VIEW_TYPE } from "./changelog-explorer-view";
 import { BookshelfView, BOOKSHELF_VIEW_TYPE } from "./bookshelf-view";
@@ -24,9 +25,13 @@ import { CardWorkspaceView, CARD_WORKSPACE_VIEW_TYPE } from "./card-workspace-vi
 import { SyncRefsView, SYNC_REFS_VIEW_TYPE } from "./sync-refs-view";
 import { ChannelView, CHANNEL_VIEW_TYPE } from "./channel-view";
 
+/** 本次运行实际注册过的视图类型，供 onunload 逐个 detach，避免手写清单漏项（X-2）。 */
+export const REGISTERED_VIEW_TYPES: string[] = [];
+
 /** 注册全部自定义视图到 Obsidian 工作区。 */
 export function registerViews(plugin: VaultChangelog): void {
 	const reg = (type: string, make: (leaf: WorkspaceLeaf) => any): void => {
+		if (!REGISTERED_VIEW_TYPES.includes(type)) REGISTERED_VIEW_TYPES.push(type);
 		plugin.registerView(type, (leaf) => {
 			const view = make(leaf);
 			view?.containerEl?.classList?.add("vc-owned-view");
@@ -34,6 +39,7 @@ export function registerViews(plugin: VaultChangelog): void {
 			return view;
 		});
 	};
+	reg(HOME_VIEW_TYPE, (leaf: WorkspaceLeaf) => new HomeView(leaf, plugin));
 	reg(PANEL_VIEW_TYPE, (leaf: WorkspaceLeaf) => new ChangelogPanelView(leaf, plugin));
 	reg(DASHBOARD_VIEW_TYPE, (leaf: WorkspaceLeaf) => new ChangelogDashboardView(leaf, plugin));
 	reg(EXPLORER_VIEW_TYPE, (leaf: WorkspaceLeaf) => new ChangelogExplorerView(leaf, plugin));

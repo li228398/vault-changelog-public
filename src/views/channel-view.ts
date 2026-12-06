@@ -58,6 +58,7 @@ import {
 } from "../core/channel-model";
 import { dateKey } from "../utils/date";
 import { openMoreMenu } from "../ui/more-menu";
+import { ModalShell } from "../ui/modal-shell";
 
 export const CHANNEL_VIEW_TYPE = "vault-changelog-channel";
 
@@ -582,14 +583,20 @@ export class ChannelView extends ItemView {
 			);
 			// 2026-11-23：从一排按钮收敛成一颗「↕ 当前排序 ▾」，点开菜单切换。
 			const current = sortOptions.find((s) => s.value === def.sort) ?? sortOptions[0];
-			const toggle = sortWrap.createEl("button", {
-				cls: "vc-ch-sort-toggle",
-				text: `↕ ${current.label} ▾`,
-				attr: {
-					"aria-haspopup": "menu",
-					title: `排序：${current.label}。点开切换 · ${sortOptions.map((s) => s.hint).join("；")}`,
-				},
-			});
+					// V1（2026-12-05）：↕ / ▾ 两个字符图标换成线性图标，和全站图标口径一致。
+					const toggle = sortWrap.createEl("button", {
+						cls: "vc-ch-sort-toggle",
+						attr: {
+							"aria-haspopup": "menu",
+							"aria-label": `排序：${current.label}`,
+							title: `排序：${current.label}。点开切换 · ${sortOptions.map((s) => s.hint).join("；")}`,
+						},
+					});
+					const sortIco = toggle.createSpan({ cls: "vc-ch-sort-ico" });
+					setIcon(sortIco, "arrow-up-down");
+					toggle.createSpan({ cls: "vc-ch-sort-label", text: current.label });
+					const caret = toggle.createSpan({ cls: "vc-ch-sort-caret" });
+					setIcon(caret, "chevron-down");
 			toggle.addEventListener("click", (evt) => {
 				evt.stopPropagation();
 				openMoreMenu(
@@ -1155,7 +1162,7 @@ interface PeekModalOptions {
 }
 
 /** 窄屏预览：先在弹窗里读正文，再决定打开 / 稍后 / 不再推荐。 */
-class ChannelPeekModal extends Modal {
+class ChannelPeekModal extends ModalShell {
 	private opts: PeekModalOptions;
 	private comp: Component | null = null;
 
@@ -1165,39 +1172,42 @@ class ChannelPeekModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.empty();
-		contentEl.addClass("vc-ch-peek-modal");
-		this.titleEl.setText(baseName(this.opts.path));
+		// P9（2026-12-05）：收进外壳。三个决策从正文顶端挪到底栏 —— 先读正文再决定；
+		// 「打开细读」是主行动（mod-cta），「稍后 / 不再推荐」保持次要。
+		this.contentEl.addClass("vc-ch-peek-modal");
+		const body = this.buildShell(baseName(this.opts.path), "book-open", { size: "md" });
+		body.addClass("vc-ch-peek-body");
+		body.style.overflowY = "auto";
 
-		const metaRow = contentEl.createDiv({ cls: "vc-ch-peek-meta" });
+		const metaRow = body.createDiv({ cls: "vc-ch-peek-meta" });
 		metaRow.createSpan({ text: relTime(this.opts.meta.mtime) });
 		metaRow.createSpan({ text: this.opts.meta.status || "未读" });
 		if (this.opts.meta.rating > 0) metaRow.createSpan({ text: `评分 ${this.opts.meta.rating}` });
 		const tags = this.opts.meta.tags
-			.filter((t) => t.trim())
+			.filter((x) => x.trim())
 			.slice(0, 4)
-			.map((t) => this.opts.tagLabel(t));
+			.map((x) => this.opts.tagLabel(x));
 		if (tags.length) metaRow.createSpan({ text: tags.join(" · ") });
 
-		const acts = contentEl.createDiv({ cls: "vc-ch-peek-acts" });
+		const content = body.createDiv({ cls: "vc-ch-peek-content" });
+		content.createDiv({ cls: "vc-ch-peek-loading", text: "正在读取正文…" });
+		void this.paint(content);
+
 		const mk = (label: string, icon: string, primary: boolean, fn: () => void): void => {
-			const b = acts.createEl("button", {
-				cls: "vc-ch-act" + (primary ? " is-primary" : ""),
+			const btn = this.footEl.createEl("button", {
+				cls: "vc-ch-act" + (primary ? " is-primary mod-cta" : ""),
 				attr: { "aria-label": label, title: label },
 			});
-			const i = b.createSpan({ cls: "vc-ch-act-ico" });
+			const i = btn.createSpan({ cls: "vc-ch-act-ico" });
 			setIcon(i, icon);
-			b.createSpan({ cls: "vc-ch-act-label", text: label });
-			b.addEventListener("click", fn);
+			btn.createSpan({ cls: "vc-ch-act-label", text: label });
+			btn.addEventListener("click", fn);
 		};
-		mk("打开细读", "book-open", true, this.opts.onOpen);
+		const spacer = this.footEl.createDiv({ cls: "vc-ch-peek-fill" });
+		spacer.style.flex = "1";
 		mk("稍后", "clock", false, this.opts.onLater);
 		mk("不再推荐", "eye-off", false, this.opts.onMute);
-
-		const body = contentEl.createDiv({ cls: "vc-ch-peek-body" });
-		body.createDiv({ cls: "vc-ch-peek-loading", text: "正在读取正文…" });
-		void this.paint(body);
+		mk("打开细读", "book-open", true, this.opts.onOpen);
 	}
 
 	private async paint(body: HTMLElement): Promise<void> {
@@ -1225,7 +1235,6 @@ class ChannelPeekModal extends Modal {
 	}
 }
 
-// ─────────────────────────────────────────────────────────────────
 // 频道定义面板
 // ─────────────────────────────────────────────────────────────────
 
@@ -1237,7 +1246,7 @@ interface EditorOptions {
 	onDelete?: () => void;
 }
 
-class ChannelEditModal extends Modal {
+class ChannelEditModal extends ModalShell {
 	private plugin: VaultChangelog;
 	private opts: EditorOptions;
 
@@ -1262,13 +1271,35 @@ class ChannelEditModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.empty();
-		contentEl.addClass("vc-ch-modal");
-		this.titleEl.setText(this.opts.base ? "编辑频道" : "新建频道");
+		// P9（2026-12-05）：收进外壳 —— 名称 / 来源 / 条件在正文，实时统计与三个出口在底栏。
+		// 原来是裸 Modal + 自带 foot，重渲染时靠 onOpen() 重跑整页（会把内容重画一遍）。
+		this.contentEl.addClass("vc-ch-modal");
+		const body = this.buildShell(this.opts.base ? "编辑频道" : "新建频道", "sliders-horizontal", { size: "md" });
+
+		this.countEl = this.footEl.createDiv({ cls: "vc-ch-mcount", text: "…" });
+		const fill = this.footEl.createDiv({ cls: "vc-ch-mfill" });
+		fill.style.flex = "1";
+		if (this.opts.onDelete) {
+			const del = this.footEl.createEl("button", { cls: "vc-ch-mbtn is-danger", text: "删除频道" });
+			del.addEventListener("click", () => {
+				this.opts.onDelete?.();
+				this.close();
+			});
+		}
+		const cancel = this.footEl.createEl("button", { cls: "vc-ch-mbtn", text: "取消" });
+		cancel.addEventListener("click", () => this.close());
+		const save = this.footEl.createEl("button", { cls: "vc-ch-mbtn is-primary", text: "保存为频道" });
+		save.addEventListener("click", () => this.save());
+
+		this.renderAll(body);
+	}
+
+	/** 重画正文（名称 / 来源 / 条件区）。壳与底栏只建一次。 */
+	private renderAll(body: HTMLElement): void {
+		body.empty();
 
 		// 名称
-		const nameRow = contentEl.createDiv({ cls: "vc-ch-mrow" });
+		const nameRow = body.createDiv({ cls: "vc-ch-mrow" });
 		nameRow.createDiv({ cls: "vc-ch-mlabel", text: "名称" });
 		const nameInput = nameRow.createEl("input", { cls: "vc-ch-minput", type: "text" });
 		nameInput.value = this.name;
@@ -1278,7 +1309,7 @@ class ChannelEditModal extends Modal {
 		});
 
 		// 来源
-		const srcWrap = contentEl.createDiv({ cls: "vc-ch-msrc" });
+		const srcWrap = body.createDiv({ cls: "vc-ch-msrc" });
 		const mkSrc = (value: "domain" | "custom", title: string, sub: string): void => {
 			const b = srcWrap.createDiv({ cls: "vc-ch-msrc-card" + (this.source === value ? " is-active" : "") });
 			b.setAttribute("role", "button");
@@ -1307,35 +1338,14 @@ class ChannelEditModal extends Modal {
 		};
 		mkSrc("domain", "从领域派生", "选一个领域，自动生成条件；标签变了会自动跟上");
 		mkSrc("custom", "自由组合", "任意属性 + 判断方式 + 值，可跨属性混搭");
-		const body = contentEl.createDiv({ cls: "vc-ch-mbody" });
-		this.renderBody(body);
 
-		// 底部
-		const foot = contentEl.createDiv({ cls: "vc-ch-mfoot" });
-		this.countEl = foot.createDiv({ cls: "vc-ch-mcount", text: "…" });
-		foot.createDiv({ cls: "vc-ch-mfill" });
-		if (this.opts.onDelete) {
-			const del = foot.createEl("button", { cls: "vc-ch-mbtn is-danger", text: "删除频道" });
-			del.addEventListener("click", () => {
-				this.opts.onDelete?.();
-				this.close();
-			});
-		}
-		const cancel = foot.createEl("button", { cls: "vc-ch-mbtn", text: "取消" });
-		cancel.addEventListener("click", () => this.close());
-		const save = foot.createEl("button", { cls: "vc-ch-mbtn is-primary", text: "保存为频道" });
-		save.addEventListener("click", () => this.save());
-	}
-
-	onClose(): void {
-		if (this.countTimer) window.clearTimeout(this.countTimer);
-		this.contentEl.empty();
+		const zone = body.createDiv({ cls: "vc-ch-mbody" });
+		this.renderBody(zone);
 	}
 
 	private rerenderBody(): void {
-		this.onOpen();
+		this.renderAll(this.bodyEl);
 	}
-
 	private renderBody(body: HTMLElement): void {
 		body.empty();
 

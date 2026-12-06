@@ -9,7 +9,10 @@ import { DEFAULT_PINNED } from "../settings";
 import { getReadingStatus } from "../reading-status";
 import { ErrorLogManager } from "../core/log";
 import { ErrorLogPanel } from "./error-log-panel";
+import { ModalShell, buildSectionCard } from "./modal-shell";
 import { swallow } from '../core/swallow'
+import { loadUsageLog, rankUsage, type UsageRank } from "../core/usage-log";
+import { orderViewsByUsage } from "../core/menu-usage-order";
 
 const MOSS = "var(--vc-moss)";
 
@@ -95,6 +98,8 @@ export class FunctionMenuModal extends Modal {
 	private stats: MenuStats = { today: null, week: null, reading: null, unread: null };
 	/** 首页卡片容器：异步取数回来后原地重填，不重建整个弹窗。 */
 	private statsEl: HTMLElement | null = null;
+	/** VC-R6：真实点击排行；异步回填后只重渲染一次，不改分组/置顶。 */
+	private usageRanks: UsageRank[] = [];
 
 	/**
 	 * initialTab：打开即落到指定分区（R1-c3 的「⋯ → 模态页面」一步直达）。
@@ -111,6 +116,13 @@ export class FunctionMenuModal extends Modal {
 		// 变动条数要先取月度索引 → 异步，回来后再原地刷新卡片。
 		this.computeReadingStats();
 		void this.computeChangeStats();
+		// VC-R6：攒过点击后按真实频次重排视图组；无数据 / 读失败保持原顺序。
+		void loadUsageLog(this.plugin).then((log) => {
+			const ranks = rankUsage(log);
+			if (ranks.length === 0) return;
+			this.usageRanks = ranks;
+			if (this.bodyEl?.isConnected) this.render();
+		}).catch((e) => swallow("ui/function-menu:usage-rank", e));
 	}
 
 	onClose(): void {
@@ -122,7 +134,8 @@ export class FunctionMenuModal extends Modal {
 		contentEl.empty();
 		contentEl.style.setProperty("padding", "0");
 
-		const shell = contentEl.createDiv({ cls: "vc-fm-shell" });
+		// P8：挂上外壳类名，直接复用共享层的投影 / 斜光 / 标题条收边，不另写一套材质
+		const shell = contentEl.createDiv({ cls: "vc-fm-shell vc-shell" });
 		shell.style.setProperty("display", "flex");
 		shell.style.setProperty("flex-direction", "column");
 		shell.style.setProperty("max-height", "84vh");
@@ -136,7 +149,7 @@ export class FunctionMenuModal extends Modal {
 		shell.style.setProperty("border", "1px solid var(--background-modifier-border)", "important");
 
 		// 标题栏
-		const head = shell.createDiv({ cls: "vc-fm-head" });
+		const head = shell.createDiv({ cls: "vc-fm-head vc-shell-head" });
 		head.style.setProperty("display", "flex");
 		head.style.setProperty("align-items", "center");
 		head.style.setProperty("gap", "8px");
@@ -183,7 +196,7 @@ export class FunctionMenuModal extends Modal {
 		this.tabsEl.style.setProperty("min-width", "0", "important");
 
 		// 列表主体
-		const body = shell.createDiv({ cls: "vc-fm-body" });
+		const body = shell.createDiv({ cls: "vc-fm-body vc-shell-body" });
 		body.style.setProperty("padding", "8px 12px 14px");
 		body.style.setProperty("overflow-y", "auto");
 		body.style.setProperty("box-sizing", "border-box");
@@ -191,6 +204,17 @@ export class FunctionMenuModal extends Modal {
 		body.style.setProperty("flex", "1");
 		this.bodyEl = body;
 		this.renderList();
+
+		// P8：补一条底栏出口（以前只能按 Esc 或点右上角 ×）
+		const foot = shell.createDiv({ cls: "vc-fm-foot vc-shell-foot" });
+		foot.style.setProperty("display", "flex");
+		foot.style.setProperty("justify-content", "flex-end");
+		foot.style.setProperty("gap", "8px");
+		foot.style.setProperty("padding", "10px 16px");
+		foot.style.setProperty("border-top", "1px solid var(--background-modifier-border)", "important");
+		foot.style.setProperty("background", "var(--background-secondary)", "important");
+		const closeBtn = foot.createEl("button", { text: "关闭" });
+		closeBtn.addEventListener("click", () => this.close());
 	}
 
 	private renderList(): void {
@@ -303,13 +327,14 @@ export class FunctionMenuModal extends Modal {
 		// 原先按展示位置分（主视图 / 左侧栏 / 右侧栏），用户得先记住「这个功能在哪个侧栏」才找得到；
 		// 分组改成用途后，展示位置仍保留在每行徽标「已开 · 左」里，信息没丢但不再当第一层目录。
 		const groupMap: Array<[ViewGroup, string, string]> = [
+			["首页", "首页 · 开机入口", "首页"],
 			["追踪", "追踪 · 变动与检索", "追踪"],
 			["阅读", "阅读 · 书架与计划", "阅读"],
 			["整理", "整理 · 收件箱与工具", "整理"],
 		];
 		const sideLabel: Record<string, string> = { main: "主", left: "左", right: "右" };
 		for (const [group, title, tab] of groupMap) {
-			const all = VIEW_CATALOG.filter((v) => v.group === group);
+			const all = orderViewsByUsage(VIEW_CATALOG.filter((v) => v.group === group), this.usageRanks);
 			const items = all
 				.filter((v) => !pinnedSet.has(viewKey(v.type)))
 				.map((v: ViewMeta) => {
@@ -776,85 +801,34 @@ export class FunctionMenuModal extends Modal {
 }
 
 /** 插件介绍 / 新手引导弹窗（自包含静态内容，不依赖其它引导模块）。 */
-class FunctionGuideModal extends Modal {
+class FunctionGuideModal extends ModalShell {
 	constructor(private plugin: VaultChangelog) {
 		super(plugin.app);
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.empty();
-		contentEl.style.setProperty("padding", "0");
-		const shell = contentEl.createDiv();
-		shell.style.setProperty("display", "flex");
-		shell.style.setProperty("flex-direction", "column");
-		shell.style.setProperty("max-height", "84vh");
-		shell.style.setProperty("width", Platform.isMobile ? "92vw" : "560px");
-		shell.style.setProperty("border-radius", "12px", "important");
-		shell.style.setProperty("overflow", "hidden");
-		shell.style.setProperty("background", "var(--background-primary)", "important");
-		shell.style.setProperty("border", "1px solid var(--background-modifier-border)", "important");
+		// P8（2026-12-05）：整页改为外壳 + 三张分节卡。原来手搭壳 + 70 行内联样式，且没有底栏。
+		const body = this.buildShell("插件介绍 / 新手引导", "book-open", { size: "md" });
 
-		const head = shell.createDiv();
-		head.style.setProperty("display", "flex");
-		head.style.setProperty("align-items", "center");
-		head.style.setProperty("gap", "8px");
-		head.style.setProperty("padding", "12px 16px");
-		head.style.setProperty("background", `color-mix(in srgb, ${MOSS} 16%, var(--background-primary))`, "important");
-		head.style.setProperty("border-bottom", "1px solid var(--background-modifier-border)", "important");
-		const title = head.createSpan();
-		title.textContent = "插件介绍 / 新手引导";
-		title.style.setProperty("font-weight", "700", "important");
-		title.style.setProperty("font-size", "15px", "important");
-		title.style.setProperty("flex", "1");
-		title.style.setProperty("color", "var(--text-normal)", "important");
-		// 不自建 ✕（同上：会用原生关闭按钮，避免两个叉）
-
-		const body = shell.createDiv();
-		body.style.setProperty("padding", "16px");
-		body.style.setProperty("overflow-y", "auto");
-		body.style.setProperty("flex", "1");
-
-		const intro = body.createDiv();
+		const intro = body.createDiv({ cls: "vc-guide-intro" });
 		intro.textContent =
 			"「更好的仓库」是一套类 git 的本地变动追踪 + 类图书馆的笔记整理工具：记录文件每次变动、按阅读状态管理书库、并帮你自动分类与编号。不需要 git 也能在移动端运行。";
-		intro.style.setProperty("margin-bottom", "14px");
-		intro.style.setProperty("line-height", "1.6", "important");
-		intro.style.setProperty("color", "var(--text-normal)", "important");
 
-		const steps = [
+		const steps: [string, string][] = [
 			["① 看变动", "打开「仓库仪表盘/看板」或「变动日历」，先看全库最近发生了什么。"],
 			["② 理书库", "用「阅读画像 / 书架 / 读书日历」管理阅读状态与进度。"],
 			["③ 自动整理", "用「自动分类与编号」按规则归位笔记，用「批量属性/标签」批量补元数据。"],
 		];
 		for (const [h, t] of steps) {
-			const card = body.createDiv();
-			card.style.setProperty("padding", "10px 12px");
-			card.style.setProperty("margin", "8px 0");
-			card.style.setProperty("border-radius", "8px", "important");
-			card.style.setProperty("background", `color-mix(in srgb, ${MOSS} 8%, var(--background-primary))`, "important");
-			card.style.setProperty("border", `1px solid color-mix(in srgb, ${MOSS} 30%, transparent)`, "important");
-			const hh = card.createDiv();
-			hh.textContent = h;
-			hh.style.setProperty("font-weight", "700", "important");
-			hh.style.setProperty("margin-bottom", "4px");
-			hh.style.setProperty("color", "var(--text-normal)", "important");
-			const tt = card.createDiv();
-			tt.textContent = t;
-			tt.style.setProperty("font-size", "13px", "important");
-			tt.style.setProperty("line-height", "1.5", "important");
-			tt.style.setProperty("opacity", "0.85", "important");
+			const cardBody = buildSectionCard(body, { title: h, icon: "circle-check" });
+			cardBody.createDiv({ cls: "vc-guide-step", text: t });
 		}
 
-		const tip = body.createDiv();
+		const tip = body.createDiv({ cls: "vc-guide-tip" });
 		tip.textContent =
 			"提示：随时从命令面板「更好的仓库：仓库与书架：功能菜单」或左侧 ribbon 图标打开本菜单，按位置快速找到所有视图与模态。";
-		tip.style.setProperty("margin-top", "12px");
-		tip.style.setProperty("font-size", "12px", "important");
-		tip.style.setProperty("opacity", "0.7", "important");
-	}
 
-	onClose(): void {
-		this.contentEl.empty();
+		const ok = this.footEl.createEl("button", { text: "知道了", cls: "mod-cta" });
+		ok.addEventListener("click", () => this.close());
 	}
 }

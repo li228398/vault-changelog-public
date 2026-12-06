@@ -71,9 +71,11 @@ describe("VC-09 收件箱独立可折叠卡片头", () => {
 });
 
 describe("VC-32 暂存区日期分组总控", () => {
-	it("卡头有全部展开 / 全部折叠两颗按钮", () => {
-		expect(staging).toContain('cls: "vc-staging-expandall"');
-		expect(staging).toContain('cls: "vc-staging-collapseall"');
+	it("卡头有展开 / 折叠两颗纯图标按钮（2026-12-02 图标化，钩子类保留）", () => {
+		expect(staging).toContain('"vc-staging-expandall"');
+		expect(staging).toContain('"vc-staging-collapseall"');
+		expect(staging).toContain("ICON_EXPAND_ALL");
+		expect(staging).toContain("ICON_COLLAPSE_ALL");
 		expect(staging).toContain("this.bucketCollapsed.clear()");
 		expect(staging).toContain("for (const bucket of STAGING_DATE_BUCKETS)");
 	});

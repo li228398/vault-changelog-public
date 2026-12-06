@@ -15,6 +15,7 @@
  *   - 点过的行留 `.is-current` 高亮（展开一堆属性后仍知道刚点的是哪条）。
  */
 
+import { TFile } from "obsidian";
 import { polyfillDom } from "./_sim-dom";
 import { PropertyTreeView } from "../views/property-tree-view";
 
@@ -135,5 +136,51 @@ describe("S5 · 属性浏览器（BH-39）", () => {
 		expect(sum?.textContent).toContain("命中 1 个属性");
 		expect(sum?.textContent).toContain("1 个值");
 		expect(sum?.textContent).toContain("清空搜索");
+	});
+});
+
+describe("属性浏览器打磨 · 键盘 / 空态 / 触摸（2026-11-27）", () => {
+	it("文件行键盘可达：role=button + tabIndex=0，Enter 能打开并标当前", () => {
+		const v = makeView();
+		const head = body(v).querySelector<HTMLElement>(".vc-pt-prop-head")!;
+		head.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+		const file = body(v).querySelector<HTMLElement>(".vc-pt-file")!;
+		expect(file).toBeTruthy();
+		expect(file.getAttribute("role")).toBe("button");
+		expect(file.tabIndex).toBe(0);
+		expect(file.getAttribute("aria-label")).toContain("打开");
+		let opened = "";
+		(v.app.workspace as any).getLeaf = () => ({ openFile: (f: any) => { opened = f.path; } });
+		(v.app.vault as any).getAbstractFileByPath = (p: string) => Object.setPrototypeOf({ path: p }, TFile.prototype);
+		file.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+		expect(opened).toContain(".md");
+	});
+
+	it("零命中空态就地给「清空搜索」，点了能恢复列表", () => {
+		const v = makeView();
+		v.filterText = "绝不可能命中的字符串zzz";
+		v.renderBody();
+		const empty = body(v).querySelector<HTMLElement>(".vc-empty-state");
+		expect(empty).toBeTruthy();
+		expect(empty?.textContent).toContain("没有匹配");
+		const btn = empty?.querySelector<HTMLElement>("button");
+		expect(btn?.textContent).toContain("清空搜索");
+		btn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+		expect(v.filterText).toBe("");
+		expect(body(v).querySelectorAll(".vc-pt-prop").length).toBe(2);
+	});
+
+	it("触摸目标：窄屏/触屏下 5 类行内按钮宽高同源写死 28px", () => {
+		const fs = require("fs");
+		const path = require("path");
+		const css = fs.readFileSync(
+			path.resolve(__dirname, "../styles.css"),
+			"utf8",
+		).replace(/\r\n/g, "\n");
+		expect(css).toContain("@media (max-width: 640px), (pointer: coarse)");
+		for (const sel of [".vc-pt-rowmenu", ".vc-pt-clear", ".vc-pt-bulk", ".vc-pt-fpr-btn"]) {
+			const hit = css.split("\n").filter((l: string) => l.includes(sel) && /28px/.test(l) && l.includes("!important"));
+			expect(hit.length).toBeGreaterThan(0);
+		}
 	});
 });

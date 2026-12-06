@@ -6,6 +6,8 @@ import {
 	parseHighlightBlocks,
 	readGenericBody,
 	replaceBlockBody,
+	readHighlightBody,
+	replaceHighlightBody,
 } from "../core/block-ref";
 
 /**
@@ -92,5 +94,50 @@ describe("就地编辑：段落正文读写", () => {
 		expect(replaceBlockBody("甲 ^sb-1\n乙", "sb-1", "x")).toBeNull();
 		expect(replaceBlockBody("> [!highlight]\n> 正文\n> ^hl-1", "hl-1", "x")).toBeNull();
 		expect(replaceBlockBody("没有这个锚点", "sb-x", "x")).toBeNull();
+	});
+});
+
+/**
+ * 高亮块基准就地编辑（2026-11-30）：改基准 → 所有引用一起变。
+ * 结构安全契约：callout 头 / 标签行 / 锚点行必须原样保留；嵌套 callout 宁可放弃。
+ */
+describe("就地编辑：高亮块 callout 正文读写", () => {
+	const CALLOUT = `> [!highlight-夹地]\n> 标题\n> 正文第一行\n> 正文第二行\n> #标签1 #标签2\n> ^hl-abc12`;
+
+	it("readHighlightBody 取正文，不含头 / 标签 / 锚点", () => {
+		expect(readHighlightBody(CALLOUT, "hl-abc12")).toBe("标题\n正文第一行\n正文第二行");
+	});
+
+	it("锚点不存在 / 不是高亮块 callout → null", () => {
+		expect(readHighlightBody(CALLOUT, "hl-other")).toBeNull();
+		expect(readHighlightBody("> [!note]\n> 随便写\n> ^hl-abc12", "hl-abc12")).toBeNull();
+	});
+
+	it("replaceHighlightBody 只换正文，保留头 / 标签 / 锚点原样", () => {
+		const next = replaceHighlightBody(CALLOUT, "hl-abc12", "新正文第一行\n新正文第二行");
+		expect(next).not.toBeNull();
+		const out = next!.split("\n");
+		expect(out[0]).toBe("> [!highlight-夹地]");
+		expect(out[1]).toBe("> 新正文第一行");
+		expect(out[2]).toBe("> 新正文第二行");
+		expect(out[3]).toBe("> #标签1 #标签2");
+		expect(out[4]).toBe("> ^hl-abc12");
+	});
+
+	it("多行正文 + 尾随空白被压平，不引入多余空行", () => {
+		const next = replaceHighlightBody(CALLOUT, "hl-abc12", "  单行正文  \n\n");
+		expect(next!.split("\n")).toEqual([
+			"> [!highlight-夹地]", "> 单行正文", "> #标签1 #标签2", "> ^hl-abc12",
+		]);
+	});
+
+	it("嵌套 callout 放弃写入（返回 null）", () => {
+		const nested = `> [!highlight]\n> 外层\n> [!note]\n> 内层\n> ^hl-x`;
+		expect(replaceHighlightBody(nested, "hl-x", "新")).toBeNull();
+	});
+
+	it("锚点不在 callout 内 → null", () => {
+		const broken = `> [!highlight]\n> 正文\n> ^hl-y\n普通正文 ^hl-z`;
+		expect(replaceHighlightBody(broken, "hl-z", "新")).toBeNull();
 	});
 });

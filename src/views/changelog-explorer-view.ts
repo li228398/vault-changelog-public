@@ -30,6 +30,7 @@ import { logError } from "../ui/error-log-panel";
 import { openMoreMenu } from "../ui/more-menu";
 import { isDayVisible } from "../core/explorer-day-filter";
 import { swallow } from '../core/swallow'
+import { iconBtn, ICON_EXPAND_ALL, ICON_COLLAPSE_ALL } from "../ui/icon-button";
 
 /** loadMonth 的解析结果类型，用于月份数据缓存。 */
 type LoadedMonth = Awaited<ReturnType<typeof loadMonth>>;
@@ -57,6 +58,9 @@ interface TreeNode {
 	// 仓库全量模式下：该节点在本区间内无任何变动（仅用于置灰，不参与统计）
 	unchanged?: boolean;
 	agg?: { files: number; words: number; net: number; added: number; reduced: number }; // 子树聚合
+	// X/Y 徽标：X = 本区间变动文件数（= agg.files），Y = 仓库内该文件夹下**全部**文件数。
+	// Y 在 mergeVaultSkeleton 之后一次性缓存（纯内存元数据），避免每行渲染反复数全库。
+	totalFiles?: number;
 }
 
 export class ChangelogExplorerView extends ItemView {
@@ -66,6 +70,11 @@ export class ChangelogExplorerView extends ItemView {
 	private viewCleanups: Array<() => void> = []; // 视图卸载时需清理的监听器
 	private filterText = ""; // 变动文件搜索关键字（路径/文件名，小写）
 	private filterRaw = ""; // 搜索框原始文本（保留大小写，用于回填输入框）
+	// BUG-04：搜索输入触发整页重建，输入框被替换。保存光标偏移以便重建后还原，
+	// 并用 searchCollapseCleared 保证「展开全部」只在开始搜索那一刻做一次，
+	// 后续每敲一字不再清掉用户手动展开的文件夹。
+	private searchSelStart: number | null = null;
+	private searchCollapseCleared = false;
 	// 观看颗粒度：按月（保留原行为）/ 按日（下钻到单日，导航跳过无变动日）
 	private granularity: "month" | "day" = "month";
 	// 虚拟滚动状态：按路径缓存实测行高，仅挂载可视区行
@@ -78,6 +87,9 @@ export class ChangelogExplorerView extends ItemView {
 	private defaultCollapsedApplied = false;
 	private readonly EST_FOLDER = 50;
 	private readonly EST_FILE = 76;
+	// 261202：虚拟滚动下行走 absolute，fl-row 的 margin-bottom 不产生间距 → 按月视图行贴行。
+	// 在 offsets 累加时显式加这个 gap，与 .fl-row 的 --fl-row-gap(8px) 对齐。
+	private readonly ROW_GAP = 8;
 	private selectedDay: string | undefined = undefined;
 	// 按日模式的月历是否收起（点击标题切换；跨重渲染保留用户选择）
 	private calendarCollapsed = false;
@@ -291,7 +303,13 @@ export class ChangelogExplorerView extends ItemView {
 			changes = changes.filter((c) =>
 				c.path.toLowerCase().includes(this.filterText),
 			);
-			this.collapsed.clear();
+			// BUG-04：只在「开始搜索」那一刻展开全部，后续输入保留用户手动展开的文件夹。
+			if (!this.searchCollapseCleared) {
+				this.collapsed.clear();
+				this.searchCollapseCleared = true;
+			}
+		} else {
+			this.searchCollapseCleared = false;
 		}
 		const tree = this.buildTree(changes, dayArg);
 		// 按月全仓库模式：补全仓库全部文件/文件夹骨架，未变动的节点标灰（变暗+透明），
@@ -372,16 +390,21 @@ export class ChangelogExplorerView extends ItemView {
 		tools.appendChild(filterBtn);
 
 		// 展开/折叠全部：高频批量操作，留在外面（用户原批注里它是第二行的一颗）
-		const foldBtn = tools.createEl("button", {
-			cls: "vc-tool-btn vc-fold-all-btn",
-			text: this.collapsed.size > 0 ? "展开全部" : "折叠全部",
-		});
-		foldBtn.addEventListener("click", () => {
-			if (this.collapsed.size > 0) this.collapsed.clear();
-			else this.collapsed = new Set(allFolders);
+		// 2026-12-05：文字二态钮 → 两颗固定语义图标钮。
+		// 一颗钮既管展开又管折叠，图标/文案随状态翻转，点之前猜不到会发生什么；文字版在 360px 卡头还要吃掉 ~120px。
+		// 当前没意义的那颗置灰，不换语义。
+		const canExpand = this.collapsed.size > 0;
+		const canCollapse = this.collapsed.size < allFolders.length;
+		const foldExpand = iconBtn(tools, ICON_EXPAND_ALL, "全部展开 · 文件夹", "vc-tool-iconbtn vc-fold-all-btn", () => {
+			this.collapsed.clear();
 			this.render();
 		});
-		tools.appendChild(foldBtn);
+		foldExpand.disabled = !canExpand;
+		const foldCollapse = iconBtn(tools, ICON_COLLAPSE_ALL, "全部折叠 · 文件夹", "vc-tool-iconbtn vc-fold-all-collapse", () => {
+			this.collapsed = new Set(allFolders);
+			this.render();
+		});
+		foldCollapse.disabled = !canCollapse;
 
 		// 更多：每日变动日志 + 仓库 Diff
 		const moreBtn = tools.createEl("button", {
@@ -438,23 +461,22 @@ export class ChangelogExplorerView extends ItemView {
 		search.placeholder = "搜索文件 / 路径…";
 		search.value = this.filterRaw;
 		search.addEventListener("input", () => {
+			// BUG-04：整页重建会替换 input，先记下光标偏移，重建后还原，避免光标跳到末尾。
+			this.searchSelStart = search.selectionStart;
 			this.filterRaw = search.value.trim();
 			this.filterText = this.filterRaw.toLowerCase();
-			// 搜索时展开全部文件夹，保证命中节点可见；清空搜索后回到用户折叠偏好
-			if (this.filterText) {
-				this.collapsed.clear();
-				this.defaultCollapsedApplied = false;
-			}
 			this.render();
 		});
-		// 重建后把焦点还回搜索框：否则每敲一个字整个视图重建 → 输入框失焦，只能输入一个字符
+		// 重建后把焦点还回搜索框，并还原光标位置（含中间插入字符的场景）。
 		if (this.filterText) {
 			search.focus({ preventScroll: true });
-			search.setSelectionRange(search.value.length, search.value.length);
+			const pos = this.searchSelStart ?? search.value.length;
+			search.setSelectionRange(pos, pos);
+			this.searchSelStart = null;
 		}
 
 		const treeCard = buildCard({
-			icon: "📁",
+			icon: "folder",
 			title: "变动文件",
 			content: (() => {
 				const body = document.createElement("div");
@@ -498,6 +520,7 @@ export class ChangelogExplorerView extends ItemView {
 					if (this.granularity === "month") {
 						this.renderTreeVirtual(body, tree, dayArg, pathEvents);
 					} else {
+						this.treeRerender = undefined;
 						this.renderNode(body, tree, 0, dayArg, pathEvents);
 					}
 				}
@@ -740,6 +763,9 @@ export class ChangelogExplorerView extends ItemView {
 					};
 					cur.children.set(part, child);
 				}
+				// X/Y 的 Y：沿路径给每个祖先 +1，得到「该文件夹下全部文件数」（含无变动）。
+				// 一次遍历缓存到节点上，渲染时零计算。
+				child.totalFiles = (child.totalFiles ?? 0) + 1;
 				cur = child;
 			}
 		}
@@ -809,8 +835,8 @@ export class ChangelogExplorerView extends ItemView {
 					: (child.agg?.files ?? 0) > 0));
 		const row = document.createElement("div");
 		row.className =
-			"vc-tree-row " +
-			(isFile ? "file" : "folder") +
+			"vc-tree-row fl-row " +
+			(isFile ? "file fl-row--md" : "folder fl-row--sm") +
 			(changedToday ? "" : " vc-tree-muted");
 		if (child.file) {
 			const c = child.file;
@@ -827,6 +853,11 @@ export class ChangelogExplorerView extends ItemView {
 				text: child.unchanged ? "·" : statusSymbol(c.status),
 			});
 			if (!child.unchanged) dot.style.color = statusColor(c.status as ChangeStatus);
+			// 261201：版本号是这条记录的身份，放在文件名前面（V2 / V9），不再埋在第二行徽标簇里。
+			if (c.versionNo !== undefined) {
+				const vp = head.createSpan({ cls: "vc-tree-ver vc-tree-ver-head", text: "V" + c.versionNo });
+				vp.title = c.ref ? `版本号 V${c.versionNo}（ref：${c.ref}）` : `版本号 V${c.versionNo}`;
+			}
 			const nameSpan = head.createSpan({ text: child.name, cls: "vc-tree-name" });
 			// 搜索命中：高亮文件名（仅当搜索关键字非空且命中该路径）
 			if (this.filterText && child.path.toLowerCase().includes(this.filterText)) {
@@ -863,14 +894,6 @@ export class ChangelogExplorerView extends ItemView {
 			const stats = row.createDiv({ cls: "vc-tree-stats" });
 			if (changedToday) {
 				const badges = stats.createSpan({ cls: "vc-tree-badges vc-tree-badges-inline" });
-				// 版本号 Vn（第几次改动）：仅在后端提供 versionNo 时显示，弱化为辅助徽标
-				if (c.versionNo !== undefined) {
-					const vp = badges.createSpan({
-						cls: "vc-tree-ver",
-						text: "V" + c.versionNo,
-					});
-					vp.title = c.ref ? `版本号 V${c.versionNo}（ref：${c.ref}）` : `版本号 V${c.versionNo}`;
-				}
 				// 状态胶囊：新增 / 删除 / 重命名（文件级）· 润色 / 大改（内容级）
 				const cap = changeCapsule(c);
 				badges.createSpan({
@@ -928,20 +951,23 @@ export class ChangelogExplorerView extends ItemView {
 				text: (isCollapsed ? "▸ " : "▾ ") + child.name,
 			});
 			if (isCollapsed) folder.addClass("vc-tree-folder-collapsed");
-			// 文件夹级 Diff：该文件夹范围的变动文档列表
-			const diffBtn = head.createSpan({ cls: "vc-tree-diff-btn" });
-			setIcon(diffBtn, "diff");
-			diffBtn.setAttribute("aria-label", "查看该文件夹变动列表");
-			diffBtn.addEventListener("click", (e) => {
-				e.stopPropagation();
-				new ScopeDiffModal(
-					this.app,
-					this.src!,
-					this.plugin.store,
-					child.path + "/",
-					dayFilter,
-				).open();
-			});
+			// 261202 X/Y：X=本区间变动文件数（accent 着色），Y=该文件夹下全部文件数（含无变动）。
+			// 只在全仓库模式（骨架已合并，totalFiles 有值）显示；按日/搜索模式 Y 未知则只显 X。
+			const aggForCount = child.agg ?? { files: 0, words: 0, net: 0, added: 0, reduced: 0 };
+			if (aggForCount.files > 0 || (child.totalFiles ?? 0) > 0) {
+				const count = head.createSpan({ cls: "vc-tree-folder-count" });
+				count.createSpan({ cls: "vc-tree-folder-count-x", text: String(aggForCount.files) });
+				if (child.totalFiles !== undefined) {
+					count.createSpan({ cls: "vc-tree-folder-count-sep", text: "/" });
+					count.createSpan({ cls: "vc-tree-folder-count-y", text: String(child.totalFiles) });
+				}
+				count.setAttribute(
+					"aria-label",
+					`本区间变动 ${aggForCount.files} 个 / 共 ${child.totalFiles ?? aggForCount.files} 个文件`,
+				);
+				count.title = `变动 ${aggForCount.files} 个 / 共 ${child.totalFiles ?? aggForCount.files} 个文件`;
+			}
+			// 261202 V-04：文件夹行右侧不再挂 ± diff 按钮，避免与 X/Y 徽标挤在一起。
 			const agg = child.agg ?? { files: 0, words: 0, net: 0, added: 0, reduced: 0 };
 			const stats = row.createDiv({ cls: "vc-tree-stats" });
 			if (isUnchanged) {
@@ -949,7 +975,8 @@ export class ChangelogExplorerView extends ItemView {
 				stats.textContent = dayFilter ? "当天无变动" : "本月无变动";
 				stats.addClass("vc-tree-muted-note");
 			} else {
-				stats.textContent = `${agg.files} 个文件 · 总 ${fmtCount(agg.words)}`;
+				// 261202：文件数已上移到标题行右侧的 X/Y 徽标，这里只留字数，避免同一数字出现两次
+				stats.textContent = `总 ${fmtCount(agg.words)}`;
 				const net = agg.net;
 				if (net !== 0) {
 					const netSpan = document.createElement("span");
@@ -1052,7 +1079,7 @@ export class ChangelogExplorerView extends ItemView {
 			let total = 0;
 			for (let i = 0; i < flat.length; i++) {
 				offsets[i] = total;
-				total += this.virtualHeights.get(flat[i].node.path) ?? estHeight(flat[i].node);
+				total += (this.virtualHeights.get(flat[i].node.path) ?? estHeight(flat[i].node)) + this.ROW_GAP;
 			}
 
 			// 3) 求可视窗口 [start, end]
@@ -1140,7 +1167,7 @@ export class ChangelogExplorerView extends ItemView {
 				let acc = 0;
 				for (let i = 0; i < flat.length; i++) {
 					offsets[i] = acc;
-					acc += this.virtualHeights.get(flat[i].node.path) ?? estHeight(flat[i].node);
+					acc += (this.virtualHeights.get(flat[i].node.path) ?? estHeight(flat[i].node)) + this.ROW_GAP;
 				}
 				spacer.style.height = acc + "px";
 				for (let i = start; i <= end && i < flat.length; i++) {

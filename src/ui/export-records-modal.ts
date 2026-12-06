@@ -57,7 +57,7 @@ export class ExportRecordsModal extends ModalShell {
 		contentEl.addClass("vc-export-records-modal");
 
 		if (this.records.length === 0) {
-			contentEl.appendChild(buildEmptyState({ icon: "archive", text: "暂无导出记录" }));
+			contentEl.appendChild(buildEmptyState({ icon: "archive", text: "暂无导出记录", sub: "还没有导出过归档；导出一份后这里会列出可打开的记录。" }));
 			return;
 		}
 

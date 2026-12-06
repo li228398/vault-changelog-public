@@ -23,6 +23,8 @@ import {
 	CHANGE_NAV_HIDE_MS_TOUCH as NAV_HIDE_MS_TOUCH,
 } from "../core/change-thresholds";
 import { throttledNotice } from "./notice-throttle";
+import { buildEmptyState } from "./empty-state";
+import { ModalShell } from "./modal-shell";
 import {
 	getStableBaseline,
 	baselineLabel,
@@ -64,10 +66,16 @@ const STRIP_OPACITY_HOVER = 1;
  * 给一层极淡的轨道，条子范围即可感知，同时不喧哗。
  */
 const STRIP_TRACK = "rgba(150, 150, 150, 0.16)";
-/** 色块用实心绿；"平时低调"由条子的不透明度（0.9）与极淡轨道承担，不把色块本身调淡。 */
-const GREEN = "rgb(46, 160, 67)";
-/** 重复 / 移动内容（逐行文本已存在于基线）用琥珀黄，区别于真·新增的绿色。 */
-const AMBER = "rgb(224, 168, 0)";
+/**
+ * 色块颜色走 CSS 令牌（2026-11-30）：原先这里硬编码 rgb(46,160,67)/rgb(224,168,0)，
+ * 而内联 diff / 时间旅行用 `--vc-mark-add-rgb` / `--vc-mark-dup-rgb`（暗色下会提亮）→
+ * 暗色主题里总览条与内联 diff 的「新增」两种颜色，同一语义不一致。
+ * 每次渲染读一次（不是每段读），读不到时回退到亮色值，保证不崩。
+ */
+function markRgb(token: string, fallback: string): string {
+	const raw = getComputedStyle(document.body).getPropertyValue(token).trim();
+	return raw ? `rgb(${raw})` : fallback;
+}
 
 /**
  * 触摸端（手机/平板）：悬停不可用 → 若仍用 3px/0.4 透明度会「几乎不可见且点不到」。
@@ -1364,6 +1372,9 @@ export class RulerStrip {
 		// 视觉合并相邻改动（见 mergeNearbyRanges）：一次逻辑编辑不再被拆成两条绿条。
 		// 注意只影响这里的观感 —— 文档内联行高亮仍用未合并的真实区间。
 		const span = this.hSpan();
+		// 每次渲染读一次主题令牌（暗色下与内联 diff 同色），不逐段读
+		const addColor = markRgb("--vc-mark-add-rgb", "rgb(46, 160, 67)");
+		const dupColor = markRgb("--vc-mark-dup-rgb", "rgb(224, 168, 0)");
 		let lastBottom = Number.NEGATIVE_INFINITY;
 		let cluster = 0;
 		for (const r of mergeNearbyRanges(ranges, this.mgr.mergeGap())) {
@@ -1396,7 +1407,7 @@ export class RulerStrip {
 			lastBottom = Math.max(lastBottom, top + h);
 			const alpha = densityAlpha(cluster + 1);
 
-			const color = r.dup || r.mod ? AMBER : GREEN;
+			const color = r.dup || r.mod ? dupColor : addColor;
 			const kind = r.dup
 				? "移动 / 复制（与基线重复）"
 				: r.mod
@@ -1970,8 +1981,12 @@ export class ChangeRulerManager {
  *
  * 一行一段：色点（绿=新增/修改、黄=复制/移动）+ 行号范围 + 首行预览，点即跳过去。
  * 刻意不做编辑：这里只负责「看清 + 定位」，改动仍然回正文做。
+ *
+ * P5b（2026-12-05）：收进 ModalShell —— 原来自建 h3 + 无底栏，且列表自己 `max-height:60vh`
+ * 与外层并列成两条滚动。现在外壳管滚动，列表只做列；补了三个计数（新增/替换/复制移动）
+ * 与空态，底栏给「关闭」—— 用户进来扫一眼就想走，不该找不到出口。
  */
-class ChangeListModal extends Modal {
+class ChangeListModal extends ModalShell {
 	constructor(
 		app: App,
 		private readonly view: EditorView,
@@ -1982,16 +1997,51 @@ class ChangeListModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.addClass("vc-chglist");
-		contentEl.createEl("h3", { text: `本文变更 · ${this.ranges.length} 段` });
-		contentEl.createDiv({ cls: "vc-chglist-sub", text: `基线：${this.label}` });
-		const body = contentEl.createDiv({ cls: "vc-chglist-body" });
+		const body = this.buildShell(`本文变更 · ${this.ranges.length} 段`, "list", { size: "md" });
+		body.addClass("vc-chglist");
 		const doc = this.view.state.doc;
+
+		// 基线一行（等宽，弱化）：回答"这些改动是相对谁算的"
+		body.createDiv({ cls: "vc-chglist-sub", text: `基线：${this.label}` });
+
+		if (this.ranges.length === 0) {
+			body.appendChild(
+				buildEmptyState({
+					icon: "git-compare",
+					text: "这篇还没有可定位的变更",
+					sub: "打开文档后改过的行会随时出现在这里；点编辑器右侧那条色条也能进来。",
+				}),
+			);
+			this.addFootClose();
+			return;
+		}
+
+		// 三个计数：先给"规模感"，再去看逐段
+		let addedSum = 0;
+		let removedSum = 0;
+		let dupCount = 0;
+		const rows: { r: MarkRange; fromLine: number; toLine: number }[] = [];
 		for (const r of this.ranges) {
 			const fromLine = Math.min(r.start + 1, doc.lines);
 			const toLine = Math.min(r.end + 1, doc.lines);
-			const row = body.createDiv({ cls: "vc-chglist-row" });
+			const added = r.added ?? toLine - fromLine + 1;
+			const removed = r.removed ?? 0;
+			addedSum += added;
+			removedSum += removed;
+			if (r.dup) dupCount += 1;
+			rows.push({ r, fromLine, toLine });
+		}
+		const chips = body.createDiv({ cls: "vc-chglist-chips" });
+		const chip = (cls: string, text: string): void => {
+			chips.createSpan({ cls: `vc-chglist-chip ${cls}`, text });
+		};
+		chip("is-add", `新增 ${addedSum} 行`);
+		if (removedSum > 0) chip("is-del", `替换 ${removedSum} 行`);
+		if (dupCount > 0) chip("is-dup", `复制/移动 ${dupCount} 段`);
+
+		const list = body.createDiv({ cls: "vc-chglist-body" });
+		for (const { r, fromLine, toLine } of rows) {
+			const row = list.createDiv({ cls: "vc-chglist-row" });
 			row.createSpan({ cls: "vc-chglist-dot" + (r.dup ? " is-dup" : "") });
 			row.createSpan({
 				cls: "vc-chglist-ln",
@@ -2036,6 +2086,14 @@ class ChangeListModal extends Modal {
 				}
 			});
 		}
+
+		this.addFootClose();
+	}
+
+	/** 底栏只有一个出口：这类"只读清单"不该让用户去找 ×。 */
+	private addFootClose(): void {
+		const close = this.footEl.createEl("button", { text: "关闭" });
+		close.addEventListener("click", () => this.close());
 	}
 
 	onClose(): void {

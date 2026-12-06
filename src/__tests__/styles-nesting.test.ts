@@ -169,10 +169,19 @@ const DESKTOP_BASE_SELECTORS = [
 	// 注：不列 ".vc-rd-modal" —— 它只作作用域前缀（`.vc-rd-modal .vc-rd-x`），不单独成选择器
 	".vc-rd-title",
 	".vc-rd-name",
-	".vc-rd-hero",
-	".vc-rd-cell",
+	// 2026-12-02：Hero 三数字卡（.vc-rd-hero / .vc-rd-cell）随信息重排移除，
+	// 换成副标题 + 状态圆点 + 两条统计条 —— 都是桌面基础样式，同样必须防被 @media 吞。
+	".vc-rd-sub",
+	".vc-rd-dot",
 	".vc-rd-fields",
 	".vc-rd-field",
+	".vc-rd-field-lbl",
+	".vc-rd-field-val",
+	".vc-rd-field-note",
+	".vc-rd-bar",
+	".vc-rd-bar-track",
+	".vc-rd-bar-fill",
+	".vc-rd-bar-note",
 	".vc-rd-tip",
 	// 未完成笔记 · 自定义分组（L3 批次 2：21 处内联下沉为基础样式，必须桌面生效）
 	// 注：不列只作作用域前缀的 .vc-ng

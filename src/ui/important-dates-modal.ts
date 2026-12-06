@@ -12,6 +12,7 @@ import { Modal, App } from "obsidian";
 import type VaultChangelog from "../main";
 import type { ImportantDate } from "../settings";
 import { activityRatio } from "./important-dates";
+import { ModalShell } from "./modal-shell";
 import { logError } from "./error-log-panel";
 
 interface Row {
@@ -28,7 +29,7 @@ function newId(): string {
 	);
 }
 
-export class ImportantDatesModal extends Modal {
+export class ImportantDatesModal extends ModalShell {
 	private readonly plugin: VaultChangelog;
 	private readonly activityOf: (d: ImportantDate) => { total: number; active: number };
 	private readonly onSaved: () => void;
@@ -49,30 +50,30 @@ export class ImportantDatesModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.empty();
-		contentEl.addClass("vc-impdates");
+		// P8（2026-12-05）：收进外壳。原来自建 h3 + 自建底栏 div，列表与按钮挤在同一列。
+		const body = this.buildShell("重要日期备注", "calendar-heart", { size: "md" });
+		body.addClass("vc-impdates");
+		this.modalEl.addClass("vc-impdates-modal");
 
-		contentEl.createEl("h3", { text: "重要日期备注", cls: "vc-impdates-title" });
-		const hint = contentEl.createEl("p", { cls: "vc-impdates-hint" });
+		const hint = body.createEl("p", { cls: "vc-impdates-hint" });
 		hint.textContent =
 			"备注一段日期（起/止）。缺省「止」= 该日期起之后全部命中。命中文件在「按日期」树里加彩色竖条；" +
 			"此处显示这批文件的活跃度（总/活，近 90 天内有修改 = 活跃）。";
 
-		const list = contentEl.createDiv({ cls: "vc-impdates-list" });
+		const list = body.createDiv({ cls: "vc-impdates-list" });
 		this.renderList(list);
 
-		const add = contentEl.createEl("button", { text: "+ 新增一条", cls: "vc-impdates-add" });
+		// 新增放进列表末尾（跟着内容走），不再在底栏和"保存"抢位置
+		const add = body.createEl("button", { text: "＋ 新增一条", cls: "vc-impdates-add" });
 		add.addEventListener("click", () => {
 			this.rows.push({ id: newId(), label: "", start: "", end: "" });
 			this.renderList(list);
 		});
 
-		const foot = contentEl.createDiv({ cls: "vc-impdates-foot" });
-		const save = foot.createEl("button", { text: "保存", cls: "mod-cta" });
-		save.addEventListener("click", () => void this.save());
-		const cancel = foot.createEl("button", { text: "取消" });
+		const cancel = this.footEl.createEl("button", { text: "取消" });
 		cancel.addEventListener("click", () => this.close());
+		const save = this.footEl.createEl("button", { text: "保存", cls: "mod-cta" });
+		save.addEventListener("click", () => void this.save());
 	}
 
 	private renderList(list: HTMLElement): void {
@@ -105,8 +106,9 @@ export class ImportantDatesModal extends Modal {
 				this.fillMeta(meta, r);
 			});
 
-			const del = card.createEl("button", { text: "删除" });
-			vis(del);
+			// P8：删除按钮不再靠内联 vis() 硬写样式，收进 .vc-impdates-del（见 styles.css）
+			const del = card.createEl("button", { text: "删除", cls: "vc-impdates-del" });
+			del.setAttribute("aria-label", `删除备注 ${r.label || "（未命名）"}`);
 			del.addEventListener("click", () => {
 				this.rows = this.rows.filter((x) => x.id !== r.id);
 				this.renderList(list);
@@ -140,15 +142,4 @@ export class ImportantDatesModal extends Modal {
 		this.onSaved();
 		this.close();
 	}
-}
-
-/** 弹窗内按钮的基础视觉（透明描边，与侧栏折叠按钮一致）。 */
-function vis(el: HTMLElement): void {
-	el.style.setProperty("font-size", "12px");
-	el.style.setProperty("padding", "2px 10px");
-	el.style.setProperty("border-radius", "999px");
-	el.style.setProperty("cursor", "pointer");
-	el.style.setProperty("border", "1px solid var(--background-modifier-border)");
-	el.style.setProperty("background", "transparent");
-	el.style.setProperty("color", "var(--text-normal)");
 }

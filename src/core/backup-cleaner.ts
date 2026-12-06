@@ -60,11 +60,10 @@ export async function getBackupStats(adapter: any, storageDir: string): Promise<
 	for (const dir of dirs) {
 		try {
 			const listed = await adapter.list(dir);
-			// 仅统计备份前缀（time-travel 目录只认 backup-，排除 <date>/ 导出胶囊）
+			// 统计侧保持宽松：这里只报占用，不删除，把用户自己放进目录的东西也算进去更诚实；
+			// 严格判定"是否本插件生成"只在 cleanBackups 里做（01-11）。
 			const isTT = dir.endsWith("time-travel");
-			const backups = listNames(listed).filter((n) =>
-				isTT ? n.startsWith("backup-") : true,
-			);
+			const backups = listNames(listed).filter((n) => (isTT ? n.startsWith("backup-") : true));
 			let bytes = 0;
 			let oldest: number | null = null;
 			let newest: number | null = null;
@@ -108,11 +107,54 @@ export async function getBackupStats(adapter: any, storageDir: string): Promise<
 	return { items, totalCount, totalBytes };
 }
 
-function parseTsFromName(name: string): number | null {
-	// 名称形如 xxx-<时间戳>.md / backup-<时间戳> / backup-<时间戳>-<file>
-	const m = name.match(/(\d{13,})/);
-	if (m) return Number(m[1]);
+/**
+ * 从备份名解析时间戳（毫秒）。解析不出返回 null，**不要**返回 0 当作"最旧"（01-11）。
+ *
+ * 实际存在的三种命名（逐字核对过）：
+ *   `_重组备份/x-2026-12-04T10-23-45.md`      ISO 截断到秒
+ *   `_恢复备份/x-2026-12-04T10-23-45-123Z.md` ISO 不截断
+ *   `time-travel/backup-20261204-102345`      YYYYMMDD + HHmm(ss)
+ */
+export function parseTsFromName(name: string): number | null {
+	// 1) 纯毫秒时间戳（13 位，前后不能紧邻数字）
+	let m = name.match(/(?<!\d)(\d{13})(?!\d)/);
+	if (m) {
+		const n = Number(m[1]);
+		if (Number.isFinite(n) && n > 1e12) return n;
+	}
+	// 2) YYYYMMDD-HHmm / YYYYMMDD-HHmmss / YYYYMMDDHHmmss
+	m = name.match(/(?<!\d)(\d{4})(\d{2})(\d{2})-?(\d{2})(\d{2})(\d{2})?(?!\d)/);
+	if (m) {
+		const t = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] ?? "0")).getTime();
+		if (Number.isFinite(t)) return t;
+	}
+	// 3) ISO 变体：YYYY-MM-DDTHH-MM-SS（可带 -SSSZ 后缀）
+	m = name.match(/(\d{4})-(\d{2})-(\d{2})[T_ ](\d{2})[-:](\d{2})[-:](\d{2})/);
+	if (m) {
+		const t = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
+		if (Number.isFinite(t)) return t;
+	}
+	// 4) 只有日期：YYYY-MM-DD
+	m = name.match(/(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)/);
+	if (m) {
+		const t = new Date(+m[1], +m[2] - 1, +m[3]).getTime();
+		if (Number.isFinite(t)) return t;
+	}
 	return null;
+}
+
+/**
+ * 本插件生成的备份名：`<原名>-<时间戳>.md`（ISO 变体或 YYYYMMDD-HHmm[ss]）。
+ * 不匹配的条目（用户自己放进目录的文件）一律不清理、不计入可清理数量（01-11）。
+ */
+export function isOursBackupName(name: string): boolean {
+	// 目录形态（部分历史备份按「日期-时间」建目录）：YYYY-MM-DD-HHmmss
+	if (/^\d{4}-\d{2}-\d{2}-\d{6}$/.test(name)) return true;
+	if (!/\.md$/i.test(name)) return false;
+	return (
+		/-(?:\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:-\d{3}Z)?)\.md$/i.test(name) ||
+		/-\d{8}-\d{4,6}\.md$/i.test(name)
+	);
 }
 
 /**
@@ -139,29 +181,66 @@ export async function cleanBackups(
 			// 与统计侧一致：list() 返回 {files},元素为完整路径 → 统一取短名
 			const names = listNames(await adapter.list(dir));
 			const isTT = dir.endsWith("time-travel");
-			backups = names
-				.filter((n) => (isTT ? n.startsWith("backup-") : true))
-				.map((n) => ({ name: n, ts: parseTsFromName(n) ?? 0 }))
-				.sort((a, b) => b.ts - a.ts); // 新→旧
+			// 只认插件生成形态：time-travel 用 backup- 前缀，另两个目录用命名形态判定（01-11）
+			const picked = names.filter((n) => (isTT ? n.startsWith("backup-") : isOursBackupName(n)));
+			const entries = await Promise.all(
+				picked.map(async (name) => {
+					const parsed = parseTsFromName(name);
+					if (parsed !== null) return { name, ts: parsed as number };
+					// 名字里没有可识别时间 → 用文件/目录自身 mtime，绝不视为"最旧"
+					try {
+						const st = await adapter.stat(normalizePath(`${dir}/${name}`));
+						if (st && typeof st.mtime === "number" && st.mtime > 0) {
+							return { name, ts: st.mtime as number };
+						}
+					} catch (e) {
+					  /* 单个 stat 失败按未识别处理 */
+					  swallow('core/backup-cleaner:silent', e)
+					}
+					return { name, ts: null as number | null };
+				}),
+			);
+			for (const e of entries) {
+				if (e.ts === null) {
+					// 认不出时间的一律不动，只留一条记录方便事后排查
+					console.warn("[backup-cleaner] 跳过无法识别时间的备份", dir, e.name);
+				}
+			}
+			backups = entries.filter((e): e is { name: string; ts: number } => e.ts !== null);
 		} catch {
 			continue;
 		}
-		// 保留 keep 份最新，其余按「超龄」判定是否删除
-		const candidates = backups.slice(keep);
-		for (const c of candidates) {
-			if (c.ts > 0 && c.ts >= cutoff) continue; // 未超龄不删
-			const p = normalizePath(`${dir}/${c.name}`);
-			try {
-				const stat = await adapter.stat(p);
-				if (stat && stat.type === "folder") {
-					await removeFolderRecursive(adapter, p);
-				} else if (stat && stat.type === "file") {
-					await adapter.remove(p);
+		// 按「批次」保留：同一分钟内写出的多份视为同一次操作（一次重组每个文件各一份），
+		// 之前按条目数切片会把同批次的备份拆开删（01-11）。
+		const BATCH_MS = 60_000;
+		const batches = new Map<number, { name: string; ts: number }[]>();
+		for (const e of backups) {
+			const key = Math.floor(e.ts / BATCH_MS);
+			const arr = batches.get(key) ?? [];
+			arr.push(e);
+			batches.set(key, arr);
+		}
+		const batchKeys = [...batches.keys()].sort((a, b) => b - a); // 新 → 旧
+		// 最近 keep 个批次整体保留，其余按「批次内最早一条是否超龄」判定
+		for (const key of batchKeys.slice(keep)) {
+			const group = batches.get(key) ?? [];
+			const earliest = Math.min(...group.map((g) => g.ts));
+			if (earliest >= cutoff) continue; // 批次内仍有未超龄的，整批不删
+			for (const c of group) {
+				const p = normalizePath(`${dir}/${c.name}`);
+				try {
+					const stat = await adapter.stat(p);
+					if (stat && stat.type === "folder") {
+						await removeFolderRecursive(adapter, p);
+					} else if (stat && stat.type === "file") {
+						await adapter.remove(p);
+					}
+					removed++;
+					console.warn("[backup-cleaner] 清理备份", { dir, name: c.name, ts: c.ts });
+				} catch (e) {
+				  /* 忽略单个删除失败 */
+				  swallow('core/backup-cleaner:silent', e)
 				}
-				removed++;
-			} catch (e) {
-			  /* 忽略单个删除失败 */
-			  swallow('core/backup-cleaner:silent', e)
 			}
 		}
 	}

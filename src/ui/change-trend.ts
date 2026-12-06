@@ -291,8 +291,10 @@ export class WeeklyTrendModal extends ModalShell {
 		body.createDiv({ cls: "vc-wt-divider" });
 		body.createDiv({ cls: "vc-wt-subtitle", text: `本周变动文件（${this.data.files.length}）` });
 
+		// P5b：空态也要有出口 —— 之前直接 return，用户只能找右上角的 ×
 		if (this.data.files.length === 0) {
-			body.appendChild(buildEmptyState({ icon: "activity", text: "本周暂无变动记录。", compact: true }));
+			body.appendChild(buildEmptyState({ icon: "activity", text: "本周暂无变动记录。", sub: "这一周没有捕获到笔记变动；可切换时间范围查看其它周。", compact: true }));
+			this.addFootClose();
 			return;
 		}
 
@@ -326,6 +328,13 @@ export class WeeklyTrendModal extends ModalShell {
 				r3.createSpan({ cls: "vc-hc-ver vc-hc-muted", text: "尚无版本记录" });
 			}
 		}
+		this.addFootClose();
+	}
+
+	/** P5b：只读趋势面板的统一出口（周报导出走另一条链路，这里不重复）。 */
+	private addFootClose(): void {
+		const close = this.footEl.createEl("button", { text: "关闭" });
+		close.addEventListener("click", () => this.close());
 	}
 
 	private cmpRow(label: string, cur: number, prev: number, unit: string): HTMLElement {

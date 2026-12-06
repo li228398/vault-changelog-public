@@ -244,9 +244,19 @@ describe("时间跨文档大纲：渲染聚合", () => {
 		// 头部之后紧跟日历/列表，没有第二个工具条行
 		expect((v as any).contentEl.querySelectorAll(".vc-obd-head").length).toBe(1);
 		expect((v as any).contentEl.querySelectorAll(".vc-obd-sum").length).toBe(1);
-		// 多文件日子：全局折叠收进「⋯」而不是再占一颗按钮
+		// 2026-12-02 任务③：全局折叠从「⋯」移到第二行右端（两颗纯图标）；⋯ 里不再重复同一动作
 		const more = openMore(head);
-		expect(more.titles.some((t) => t.includes("全部收起") || t.includes("全部展开"))).toBe(true);
+		expect(more.titles.some((t) => t.includes("全部收起") || t.includes("全部展开"))).toBe(
+			false,
+		);
+		const acts = (v as any).contentEl.querySelector(".vc-obd-scope-act") as HTMLElement;
+		expect(acts).toBeTruthy();
+		expect(acts.querySelectorAll("button").length).toBe(2);
+		// 纯图标必须有说明（手机没有 hover）
+		for (const b of [...acts.querySelectorAll("button")] as HTMLElement[]) {
+			expect(b.getAttribute("aria-label")).toBeTruthy();
+			expect(b.getAttribute("title")).toBeTruthy();
+		}
 	});
 
 	it("后端未就绪（changeSource=null）也能渲染，不报「加载失败」", async () => {
@@ -527,8 +537,11 @@ describe("当日时间轴（2026-10-22）：按收录时刻分簇，形态可切
 		// 3 条那簇展开；4 条那簇默认折叠（批量收录不摊一屏）
 		expect(rows[0].querySelector(".vc-obd-tl-list")?.classList.contains("is-collapsed")).toBe(false);
 		expect(rows[1].querySelector(".vc-obd-tl-list")?.classList.contains("is-collapsed")).toBe(true);
-		// 时间轴里每条自带文件来源（没有组头承载）
-		expect(rows[0].querySelector(".vc-obd-item-file")?.textContent).toBe("a.md");
+		// 2026-11-29：时间轴也有来源分组头了，条目不再重复标文件名。
+		expect(rows[0].querySelector(".vc-obd-item-file")).toBeNull();
+		const srcs = [...rows[0].querySelectorAll(".vc-obd-tl-src-name")].map((n) => n.textContent);
+		expect(srcs).toEqual(["a.md", "b.md"]);
+		expect(rows[0].querySelector(".vc-obd-tl-count")?.textContent).toBe("3 条 · 2 个文档");
 		// 形态持久化：视图重建后仍是时间轴
 		expect((v as any).plugin.settings.outlineGroupMode).toBe("timeline");
 	});

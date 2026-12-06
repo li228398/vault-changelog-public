@@ -194,7 +194,7 @@ describe("命令逐条触发（空场景：没打开任何笔记 / 没有活动�
 	const { plugin, cmds } = emptyPlugin();
 	registerCommands(plugin);
 
-	it("共触发 89 条，全部不产生「真缺陷」级异常（判空缺失）", async () => {
+	it("共触发 90 条，全部不产生「真缺陷」级异常（判空缺失）", async () => {
 		const realDefects: string[] = [];
 		const harnessGaps: string[] = [];
 		// 有些命令的回调没 await 内部 Promise（如 undoLastRoute）→ 失败会变成 unhandledRejection。
@@ -241,7 +241,7 @@ describe("命令逐条触发（空场景：没打开任何笔记 / 没有活动�
 		if (harnessGaps.length) console.log("\n【桩缺口（非产品缺陷）】\n" + harnessGaps.join("\n"));
 		if (rejections.length) console.log("\n【未接住的 Promise 拒绝】\n" + rejections.join("\n"));
 
-		expect(invoked).toBe(89);
+		expect(invoked).toBe(91); // 2026-12-05 新增 open-home
 		expect(rejections).toEqual([]);
 		expect(realDefects).toEqual([]);
 	});

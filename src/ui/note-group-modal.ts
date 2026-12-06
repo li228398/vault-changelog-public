@@ -1,11 +1,12 @@
 // 未完成笔记的**自定义分组**：管理弹窗（新建 / 编辑 / 排序 / 删除）+ 「归组」选择弹窗。
 // 分组不是 Obsidian 文件夹：它只是一组匹配规则（标签 / 文件夹 / 关键词），
 // 加上「手动固定」兜住规则覆盖不到的长尾。规则匹配支持「含子标签」（与标签树口径一致）。
-import { App, Modal, Notice, Setting, TFolder } from "obsidian";
+import { App, Modal, Notice, Setting, TFolder, setIcon } from "obsidian";
 import type VaultChangelog from "../main";
 import type { NoteGroup } from "../settings";
 import { FolderInputSuggest } from "./folder-suggest";
 import { TagInputSuggest } from "./tag-suggest";
+import { ModalShell } from "./modal-shell";
 
 /** 分组色板（组头细条）。空串 = 跟随主题强调色。 */
 export const GROUP_COLORS: Array<{ label: string; value: string }> = [
@@ -36,7 +37,7 @@ function renumber(groups: NoteGroup[]): void {
 }
 
 /** 分组编辑（新建 / 修改）。 */
-export class GroupEditModal extends Modal {
+export class GroupEditModal extends ModalShell {
 	constructor(
 		app: App,
 		private plugin: VaultChangelog,
@@ -47,9 +48,9 @@ export class GroupEditModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.empty();
-		this.titleEl.textContent = this.group ? "编辑分组" : "新建分组";
+		// P1（2026-12-05）：收进统一外壳。原来靠 titleEl 写标题 + 自建 foot，
+		// 与其它 54 个模态的抬头/底栏不一致。
+		const contentEl = this.buildShell(this.group ? "编辑分组" : "新建分组", "folder-plus", { size: "lg" });
 		contentEl.addClass("vc-ng"); // 本弹窗样式的作用域根（见 styles.css 的 .vc-ng-*）
 
 		const all = this.plugin.settings.incompleteGroups ?? [];
@@ -81,7 +82,10 @@ export class GroupEditModal extends Modal {
 			tagChips.empty();
 			for (const t of draft.tags ?? []) {
 				const c = tagChips.createSpan({ cls: "vc-ng-chip" });
-				c.textContent = "#" + t + " ✕";
+								c.createSpan({ cls: "vc-ng-chip-text", text: "#" + t });
+				const x1 = c.createSpan({ cls: "vc-ng-chip-x" });
+				setIcon(x1, "x");
+				x1.setAttribute("aria-label", `移除标签 ${t}`);
 				c.addEventListener("click", () => {
 					draft.tags = (draft.tags ?? []).filter((x) => x !== t);
 					paintTags();
@@ -115,7 +119,10 @@ export class GroupEditModal extends Modal {
 			chips.empty();
 			for (const f of draft.folders ?? []) {
 				const c = chips.createSpan({ cls: "vc-ng-chip" });
-				c.textContent = f + " ✕";
+								c.createSpan({ cls: "vc-ng-chip-text", text: f });
+				const x2 = c.createSpan({ cls: "vc-ng-chip-x" });
+				setIcon(x2, "x");
+				x2.setAttribute("aria-label", `移除文件夹 ${f}`);
 				c.addEventListener("click", () => {
 					draft.folders = (draft.folders ?? []).filter((x) => x !== f);
 					paintChips();
@@ -148,7 +155,8 @@ export class GroupEditModal extends Modal {
 				t.setValue((draft.keywords ?? []).join(", ")).onChange((v) => (draft.keywords = splitList(v))),
 			);
 
-		const foot = contentEl.createDiv({ cls: "vc-ng-foot" });
+		const foot = this.footEl;
+		foot.addClass("vc-ng-foot");
 		const cancel = foot.createEl("button", { text: "取消" });
 		cancel.addEventListener("click", () => this.close());
 		const ok = foot.createEl("button", { text: "保存", cls: "vc-ng-save" });

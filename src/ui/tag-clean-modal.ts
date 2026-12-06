@@ -39,7 +39,7 @@ export class TagCleanModal extends ModalShell {
 	}
 
 	async onOpen(): Promise<void> {
-		const body = this.buildShell(this.kind === "tag" ? "异常标签清理" : "异常属性清理", "list");
+		const body = this.buildShell(this.kind === "tag" ? "异常标签清理" : "异常属性清理", "list", { danger: true, size: "lg" });
 		this.modalEl.addClass("vc-modal-wide");
 		body.addClass(this.kind === "tag" ? "vc-tagclean" : "vc-propclean");
 		await this.render();

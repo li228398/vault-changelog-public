@@ -9,6 +9,7 @@ import {
 } from "../duplicate-detect";
 import { MergeDuplicatesModal } from "./merge-duplicates-modal";
 import { ModalShell } from "./modal-shell";
+import { buildEmptyState } from "./empty-state";
 import { swallow } from '../core/swallow'
 
 /**
@@ -59,11 +60,15 @@ export class DuplicateFilesModal extends ModalShell {
 		summary.empty();
 		const s = summarizeDuplicates(clusters);
 		if (clusters.length === 0) {
-			summary.createSpan({
-				text: "🎉 没有发现重复或高度相似的文件。",
-				cls: "vc-muted",
-			});
-			list.empty();
+			summary.remove();
+			list.remove();
+			contentEl.appendChild(
+				buildEmptyState({
+					icon: "copy-check",
+					text: "没有发现重复或高度相似的文件",
+					sub: "扫描会忽略 frontmatter 与空白差异；只有内容一致或高度相似的才会列出来。",
+				}),
+			);
 			return;
 		}
 		summary.createSpan({
@@ -71,6 +76,11 @@ export class DuplicateFilesModal extends ModalShell {
 			cls: "vc-dup-sum-text",
 		});
 		summary.title = `其中精确重复 ${s.exactGroups} 组、近似重复 ${s.approxGroups} 组`;
+		// 检测只做提示、不动文件 —— 这句要放在列表前面，用户才敢往下点
+		contentEl.createDiv({
+			cls: "vc-dup-hint",
+			text: "检测只读不改文件：合并去重才动库，且冗余份先进回收站（可恢复）。",
+		});
 
 		// 幽灵模式：如实提示历史覆盖情况。历史 blob 会被容量上限 / 保留策略回收，
 		// 漏比是设计内的正常损耗，不提示会被误认为「检测漏了」。
@@ -114,6 +124,11 @@ export class DuplicateFilesModal extends ModalShell {
 			cls: "vc-dup-count",
 			text: `${c.items.length} 个文件`,
 		});
+		// 组头右侧补「可省多少字」：判断"值不值得处理"的直接依据，比只给文件数有用
+		const wasted = c.items.slice(1).reduce((n, it) => n + (it.words ?? 0), 0);
+		if (wasted > 0) {
+			head.createSpan({ cls: "vc-dup-wasted", text: `可省 ${wasted.toLocaleString()} 字` });
+		}
 		const openAll = head.createEl("button", {
 			text: "打开全部",
 			cls: "vc-tool-btn vc-dup-open-all",

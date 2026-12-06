@@ -13,6 +13,7 @@
 //   真正瓶颈是"把正文读进内存" → 落盘内容缓存 + 模块级 LRU（见 warmUp / fillMissing）。
 
 import { EditorPosition, ItemView, MarkdownView, Notice, TFile, WorkspaceLeaf } from "obsidian";
+import { iconBtn, ICON_EXPAND_ALL, ICON_COLLAPSE_ALL } from "../ui/icon-button";
 import type VaultChangelog from "../main";
 import {
 	ContentCache,
@@ -378,7 +379,9 @@ export class AiSearchView extends ItemView {
 	private relRankReady = false;
 	/** 本次实际渲染出的 matches 下标（折叠会跳过某些文件）——键盘上下选择只能在这个序列里移动。 */
 	private renderedIndexes: number[] = [];
-	private foldAllBtn!: HTMLButtonElement;
+	/** 2026-12-05：折叠/展开全部文件分组改成两颗固定语义图标钮（原来一颗文字钮语义翻转）。 */
+	private foldAllExpandBtn!: HTMLButtonElement;
+	private foldAllCollapseBtn!: HTMLButtonElement;
 	private rbar!: HTMLElement;
 	/** 已展开整段内容的卡片键（path#offset）。 */
 	private expanded = new Set<string>();
@@ -497,6 +500,11 @@ export class AiSearchView extends ItemView {
 		this.phraseListBtn.addEventListener("click", () =>
 			this.togglePanel(this.phrasePanelEl, this.phraseListBtn),
 		);
+
+		// 2026-12-02 任务③：原来「展开 / 收起全部段落」藏在 ⋯ 里，找重复片段时它是最高频动作，
+		// 放到按钮行做两颗纯图标，各管一件事（原来是一颗来回切换，按两次才知道回到哪）。
+		iconBtn(btnRow, ICON_EXPAND_ALL, "全部展开 · 命中段落", "vc-search-iconbtn vc-search-expandall", () => this.setExpandAll(true));
+		iconBtn(btnRow, ICON_COLLAPSE_ALL, "全部收起 · 命中段落", "vc-search-iconbtn vc-search-collapseall", () => this.setExpandAll(false));
 
 		// ⋯ 溢出菜单（2026-10-25 起桌面也显示：排序 / 低频操作都收在这里，直给按钮只留高频）
 		this.moreBtn = btnRow.createEl("button", { cls: "vc-search-toolbtn vc-search-morebtn", text: "⋯" });
@@ -632,14 +640,27 @@ export class AiSearchView extends ItemView {
 		groupBtn.addEventListener("click", () => {
 			this.groupByFile = !this.groupByFile;
 			groupBtn.classList.toggle("is-active", this.groupByFile);
-			this.foldAllBtn.style.display = this.groupByFile ? "" : "none";
+			const show = this.groupByFile ? "" : "none";
+			this.foldAllExpandBtn.style.display = show;
+			this.foldAllCollapseBtn.style.display = show;
 			this.renderResults(this.kwTexts());
 		});
-		this.foldAllBtn = rbar.createEl("button", { cls: "vc-search-ghostbtn", text: "折叠全部文件" });
-		this.foldAllBtn.title = "收起所有文件分组，只留文件名与命中次数（再点即展开）";
-		this.foldAllBtn.setAttribute("aria-label", "折叠全部文件分组");
-		this.foldAllBtn.style.display = this.groupByFile ? "" : "none";
-		this.foldAllBtn.addEventListener("click", () => this.toggleAllFileGroups());
+		this.foldAllExpandBtn = iconBtn(
+			rbar,
+			ICON_EXPAND_ALL,
+			"展开全部文件 · 分组",
+			"vc-search-iconbtn vc-search-foldall-expand",
+			() => this.setAllFileGroupsCollapsed(false),
+		);
+		this.foldAllCollapseBtn = iconBtn(
+			rbar,
+			ICON_COLLAPSE_ALL,
+			"折叠全部文件 · 分组",
+			"vc-search-iconbtn vc-search-foldall-collapse",
+			() => this.setAllFileGroupsCollapsed(true),
+		);
+		this.foldAllExpandBtn.style.display = this.groupByFile ? "" : "none";
+		this.foldAllCollapseBtn.style.display = this.groupByFile ? "" : "none";
 		// 「展开全部段落」2026-10-25 收进 ⋯（低频；直给按钮只留「按文件聚合 / 折叠全部文件」）
 
 		// ── 结果区（可聚焦，支持键盘上下选择） ──
@@ -902,7 +923,7 @@ export class AiSearchView extends ItemView {
 			const chip = row.createDiv({ cls: "vc-search-hist-item" + (h.pinned ? " is-pinned" : "") });
 			const main = chip.createEl("button", {
 				cls: "vc-search-history-item",
-				text: (h.pinned ? "📌 " : "") + h.text,
+				text: h.text,
 			});
 			main.title = `重新搜索：${h.text}`;
 			main.addEventListener("click", () => {
@@ -1795,14 +1816,8 @@ export class AiSearchView extends ItemView {
 				this.sortBy === v,
 			);
 		}
-		mk(
-			"展开 / 收起全部段落",
-			"把所有命中段落展开成整段（再点一次收起）",
-			() => {
-				this.toggleExpandAll();
-				this.renderOverflow();
-			},
-		);
+		// 「展开 / 收起全部段落」已于 2026-12-02 移到按钮行做两颗纯图标（见 renderToolbar），
+		// 这里不再留一份，避免同一动作两个入口。
 		mk("片段清单", "保存 / 重跑待查片段（找重复片段用）", () => {
 			this.togglePanel(this.phrasePanelEl, this.phraseListBtn);
 			this.renderOverflow();
@@ -2512,7 +2527,7 @@ export class AiSearchView extends ItemView {
 					? `${label}（只对本次检索生效）`
 					: `${label}（对所有搜索生效）`;
 			const glyph =
-				v === "pin" ? "📌" : v === "star" ? "★" : v === "later" ? "🕘" : v === "related" ? "✓" : "✕";
+				v === "pin" ? "pin" : v === "star" ? "★" : v === "later" ? "🕘" : v === "related" ? "✓" : "✕";
 			return { text: glyph, title: `${tip}（点击取消）`, verdict: v };
 		}
 		return null;
@@ -2817,14 +2832,6 @@ export class AiSearchView extends ItemView {
 	}
 
 	/** 点旧逻辑保留：在同组重复结果间循环跳转并选中（供未来"逐条比对"入口使用）。 */
-	private jumpToDupSibling(idx: number): void {
-		const sibs = this.dupSiblings.get(idx);
-		if (!sibs || sibs.length < 2) return;
-		const pos = sibs.indexOf(this.selectedIndex);
-		this.selectedIndex = sibs[(pos + 1) % sibs.length];
-		this.applySelection();
-	}
-
 	/** ⋯ 菜单「忽略这组」：按内容指纹记住，整组不再标重。 */
 	private ignoreDupGroup(m: SearchMatch): void {
 		const text = m.para ?? m.heading?.text ?? "";
@@ -2847,11 +2854,36 @@ export class AiSearchView extends ItemView {
 			this.resultsEl.appendChild(
 
 				buildEmptyState({
-
 					icon: "search",
-
-					text: this.favOnly ? "收藏的笔记里没有命中。" : this.chips.length ? "没有找到匹配的内容（试试减少筛选条件，或换个关键词）。" : "没有找到匹配的内容。",
-
+					text: this.favOnly
+						? "收藏的笔记里没有命中。"
+						: this.chips.length
+							? "没有找到匹配的内容。"
+							: "没有找到匹配的内容。",
+					// B1 四态：一句原因 + 一个下一步动作（原仅 icon+text，用户不知该干什么）
+					sub: this.favOnly
+						? "当前只看收藏 —— 关掉「仅看收藏」再搜一次，或换个关键词。"
+						: this.chips.length
+							? "筛选条件太多可能把结果全滤掉了 —— 清掉条件，或换个更短的关键词。"
+							: "换个关键词，或放宽「包含 / 不包含」条件再试。",
+					action:
+						this.favOnly || this.chips.length
+							? {
+									label: "清空筛选条件",
+									primary: false,
+									onClick: () => {
+										this.chips = [];
+										this.favOnly = false;
+										this.afterFilterChange();
+									},
+								}
+							: {
+									label: "清空并重新输入",
+									primary: false,
+									onClick: () => {
+										this.clearAll();
+									},
+								},
 				}),
 
 			);
@@ -3276,25 +3308,22 @@ export class AiSearchView extends ItemView {
 		else this.collapsedFiles.add(path);
 	}
 
-	/**
-	 * 「折叠全部文件 / 展开全部文件」二态切换。
-	 * 折叠方向**只置模式位、不枚举当前文件** → 之后点「显示更多」加载出来的文件也是折叠的
-	 * （早前枚举快照的写法会让新加载内容"漏出"折叠态）。
-	 */
-	private toggleAllFileGroups(): void {
-		const anyCollapsed = this.foldAllMode || this.collapsedFiles.size > 0;
-		this.foldAllMode = !anyCollapsed;
+
+	/** 显式设定文件分组折叠态（固定语义图标钮用；不再靠一颗钮 toggle 猜方向）。 */
+	private setAllFileGroupsCollapsed(collapsed: boolean): void {
+		this.foldAllMode = collapsed;
 		this.expandedInFoldAll.clear();
 		this.collapsedFiles.clear();
 		this.selectedIndex = -1;
 		this.renderResults(this.kwTexts());
 	}
 
-	/** 状态回显：只要存在折叠（模式或显式）就变「展开全部文件」（否则点了像没反应）。 */
+	/** 状态回显：按折叠与否置灰对应的一颗（不换语义、不静默无反应）。 */
 	private updateFoldAllBtn(): void {
-		if (!this.foldAllBtn) return;
+		if (!this.foldAllExpandBtn || !this.foldAllCollapseBtn) return;
 		const anyCollapsed = this.foldAllMode || this.collapsedFiles.size > 0;
-		this.foldAllBtn.textContent = anyCollapsed ? "展开全部文件" : "折叠全部文件";
+		this.foldAllExpandBtn.disabled = !anyCollapsed;
+		this.foldAllCollapseBtn.disabled = anyCollapsed;
 	}
 
 	/**
@@ -3433,9 +3462,9 @@ export class AiSearchView extends ItemView {
 		return out;
 	}
 
-	/** 展开 / 收起全部命中段落。 */
-	private toggleExpandAll(): void {
-		if (this.expanded.size) {
+	/** 展开 / 收起全部命中段落（2026-12-02：拆成两个明确动作，图标钮各管一件）。 */
+	private setExpandAll(expand: boolean): void {
+		if (!expand) {
 			this.expanded.clear();
 		} else {
 			for (const m of this.matches) {
@@ -4278,7 +4307,8 @@ export class AiSearchView extends ItemView {
 				`已载入缓存 ${hit} 篇（${((Date.now() - t0) / 1000).toFixed(1)}s），正在后台补齐…`;
 		}
 		const filled = await this.fillMissing();
-		void this.persist();
+		// 01-7：只有确实补到新内容才写盘；缓存已最新时不再重新压缩整库。
+		if (filled > 0) void this.persist();
 		if (!this.query) {
 			this.statusEl.textContent = hit
 				? `缓存就绪（命中 ${hit} 篇 + 补齐 ${filled} 篇），现在搜索会很快。`

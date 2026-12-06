@@ -16,9 +16,10 @@ import {
 	StateEffect,
 	StateField,
 } from "@codemirror/state";
-import { Component, MarkdownRenderer, MarkdownView, Modal, Notice, TFile } from "obsidian";
+import { Component, MarkdownRenderer, MarkdownView, Modal, Notice, TFile, setIcon } from "obsidian";
 import type VaultChangelog from "../main";
 import { ModalShell } from "./modal-shell";
+import { buildEmptyState } from "./empty-state";
 import { MARKER_RE, clearTimestampComments } from "../core/marker-text";
 import { DAY_MS, startOfDay, fmtDay } from "../core/day-util";
 import { LruCache } from "../core/lru-cache";
@@ -806,7 +807,16 @@ export class DocTimeTravelModal extends ModalShell {
 		this.result = await this.manager.compute(this.path);
 		loadingEl.remove();
 		if (!this.result || this.result.times.length === 0) {
-			contentEl.createEl("p", { text: "该文件暂无版本历史，无法时间旅行。" });
+			// P5b：原来的空态是一句裸 <p>，且没有出口
+			contentEl.appendChild(
+				buildEmptyState({
+					icon: "history",
+					text: "这个文件还没有版本历史",
+					sub: "改动被捕获一次之后，这里就能按日回看内容。",
+				}),
+			);
+			const closeBtn = this.footEl.createEl("button", { text: "关闭" });
+			closeBtn.onClickEvent(() => this.close());
 			return;
 		}
 
@@ -906,23 +916,26 @@ export class DocTimeTravelModal extends ModalShell {
 		});
 
 		// B2：变更日导航，不用盲拖滑块找有变化的日子
+		// P5b：⏮ ◀ ▶ ⏭ 四个字符换成线性图标（字符会跟字号漂、也不能着色）
 		const navRow = contentEl.createDiv({ cls: "vc-tt-row" });
-		const mkNav = (txt: string, tip: string, fn: () => void) => {
-			const b = navRow.createEl("button", { text: txt, cls: "vc-tt-mode" });
+		const mkNav = (icon: string, tip: string, fn: () => void) => {
+			const b = navRow.createEl("button", { cls: "vc-tt-mode vc-tt-navbtn" });
+			setIcon(b, icon);
+			b.setAttribute("aria-label", tip);
 			b.setAttribute("title", tip);
 			b.onClickEvent(fn);
 		};
-		mkNav("⏮", "跳到最早一处变更", () => this.goToDay(this.changeDays[0] ?? null));
-		mkNav("◀", "上一个变更日", () => this.goToDay(this.prevDay()));
-		mkNav("▶", "下一个变更日", () => this.goToDay(this.nextDay()));
-		mkNav("⏭", "跳到最后一处变更", () =>
+		mkNav("chevrons-left", "跳到最早一处变更", () => this.goToDay(this.changeDays[0] ?? null));
+		mkNav("chevron-left", "上一个变更日", () => this.goToDay(this.prevDay()));
+		mkNav("chevron-right", "下一个变更日", () => this.goToDay(this.nextDay()));
+		mkNav("chevrons-right", "跳到最后一处变更", () =>
 			this.goToDay(this.changeDays[this.changeDays.length - 1] ?? null),
 		);
 		this.dayInfoEl = navRow.createSpan({ cls: "vc-tt-date" });
 
-		// 写入时间戳 / 清除时间戳（对称入口）
-		const actRow = contentEl.createDiv({ cls: "vc-tt-row" });
-		const embedBtn = actRow.createEl("button", { text: "写入时间戳到文档" });
+		// 写入时间戳 / 清除时间戳 / 复制时间线 —— P5b：这三个是"带走/落盘"的动作，
+		// 从正文顶部的工具行挪进底栏：顶部只留"看"和"导航"，动作统一沉底。
+		const embedBtn = this.footEl.createEl("button", { text: "写入时间戳到文档" });
 		embedBtn.toggleClass("is-disabled", !this.plugin.settings.editorTimeTravelEmbed);
 		embedBtn.onClickEvent(async () => {
 			if (!this.plugin.settings.editorTimeTravelEmbed) {
@@ -932,7 +945,7 @@ export class DocTimeTravelModal extends ModalShell {
 			const ok = await this.manager.embed(this.path);
 			embedBtn.textContent = ok ? "已写入" : "写入时间戳到文档";
 		});
-		const clearBtn = actRow.createEl("button", { text: "清除时间戳" });
+		const clearBtn = this.footEl.createEl("button", { text: "清除时间戳" });
 		clearBtn.onClickEvent(async () => {
 			const ok = await this.manager.clearMarkers(this.path);
 			new Notice(ok ? "已清除本文档的时间戳注释。" : "本文档没有可清除的时间戳注释。");
@@ -942,12 +955,15 @@ export class DocTimeTravelModal extends ModalShell {
 				embedBtn.removeClass("is-disabled");
 			}
 		});
-		const copyBtn = actRow.createEl("button", { text: "复制时间线" });
+		const copyBtn = this.footEl.createEl("button", { text: "复制时间线" });
 		copyBtn.setAttribute(
 			"title",
 			"把「每段的引入日期」整理成 Markdown 报告并复制到剪贴板（不写文件、不改文档）",
 		);
 		copyBtn.onClickEvent(() => void this.copyTimeline());
+
+		const closeBtn = this.footEl.createEl("button", { text: "关闭" });
+		closeBtn.onClickEvent(() => this.close());
 
 		this.ttBodyEl = contentEl.createDiv({ cls: "vc-tt-body" });
 		syncMode();

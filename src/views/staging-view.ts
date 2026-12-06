@@ -20,6 +20,7 @@ import {
 	TFile,
 	debounce,
 } from "obsidian";
+import { iconBtn, ICON_EXPAND_ALL, ICON_COLLAPSE_ALL } from "../ui/icon-button";
 import type VaultChangelog from "../main";
 import type { ChangeStatus } from "../models";
 import {
@@ -109,11 +110,11 @@ const UNKNOWN_LABEL = "未知时间";
 // `label` 用于列表分组标题（带 emoji，扫读时一眼分辨）；
 // `short` 用于筛选 chips —— **按钮里不写解释性括号**（「已删除（不进导出包）」这种长标签
 // 会把一排等宽 chips 撑成三长两短，是「胶囊乱堆」最直接的成因），说明改放 title。
-const GROUPS: { key: Exclude<FilterKind, "all">; label: string; short: string }[] = [
-	{ key: "added", label: "✂️ 新增", short: "新增" },
-	{ key: "modified", label: "✏️ 修改", short: "修改" },
-	{ key: "renamed", label: "⇄ 改名", short: "改名" },
-	{ key: "deleted", label: "🗑 已删除", short: "已删除" },
+const GROUPS: { key: Exclude<FilterKind, "all">; label: string; short: string; icon: string; tone: "grow" | "warm" | "calm" | "mute" }[] = [
+	{ key: "added", label: "新增", short: "新增", icon: "file-plus", tone: "grow" },
+	{ key: "modified", label: "修改", short: "修改", icon: "pencil", tone: "warm" },
+	{ key: "renamed", label: "改名", short: "改名", icon: "arrow-left-right", tone: "calm" },
+	{ key: "deleted", label: "已删除", short: "已删除", icon: "trash-2", tone: "mute" },
 ];
 
 /** 详情里默认露出的差异行数（超出给「展开全部」）。40 行 ≈ 手机上两屏的一半。 */
@@ -927,34 +928,42 @@ export class StagingView extends ItemView {
 		});
 		// ⚠️ 不再用 `cards.style.display = "none"` 表达收起：折叠由 .vc-hcard.is-collapsed 管。
 		// 两处一起控制会出现"点了展开看到空卡体"（DOM 立即展开、内联 display 仍 none）。
-		const mk = (num: string, label: string, color: string, raw?: string) => {
+		// 2026-12-05（p4 定稿档）：每格补一枚线性图标 —— 参考图是「图标+标签」一行、数字一行，
+		// 六格同构后扫读靠图标定位，不再靠数字颜色区分。
+		const mk = (num: string, label: string, color: string, icon: string, raw?: string) => {
 			const c = cards.createDiv({ cls: "vc-stg-stat" });
 			lay(c, { padding: "8px 6px", borderRadius: "8px", textAlign: "center", cursor: "default" });
+			const head = c.createDiv({ cls: "vc-stg-stat-head" });
+			const ico = head.createSpan({ cls: "vc-stg-stat-ico" });
+			setIcon(ico, icon);
+			vis(ico, { color });
+			const l = head.createSpan({ cls: "vc-stg-stat-label", text: label });
+			vis(l, { fontSize: "11px", color: "var(--text-muted)" });
 			const n = c.createDiv();
 			n.textContent = num;
 			// VC-30：缩写后的原值放 title，用户仍能读到精确数字
 			if (raw) n.title = raw;
 			// 窄屏 92px 卡片放不下 18px 粗体长数字，clamp 自动降档
-			vis(n, { fontSize: "clamp(14px, 4vw, 18px)", fontWeight: "700", color });
-			const l = c.createDiv();
-			l.textContent = label;
-			vis(l, { fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" });
+			vis(n, { fontSize: "clamp(14px, 4vw, 18px)", fontWeight: "700", color, marginTop: "3px" });
 		};
-		mk(`${counts.added}`, "新增", SEMANTIC_COLOR.added);
-		mk(`${counts.modified}`, "修改", SEMANTIC_COLOR.modified);
-		mk(`${counts.renamed}`, "改名", "var(--text-normal)");
-		mk(`${counts.deleted}`, "已删除", "var(--text-muted)");
-		mk(`${net >= 0 ? "+" : ""}${fmtCount(net)}`, "净字数", SEMANTIC_COLOR.net, `${net >= 0 ? "+" : ""}${net} 字`);
+		mk(`${counts.added}`, "新增", SEMANTIC_COLOR.added, "plus");
+		mk(`${counts.modified}`, "修改", SEMANTIC_COLOR.modified, "pencil");
+		mk(`${counts.renamed}`, "改名", "var(--text-normal)", "arrow-right-left");
+		mk(`${counts.deleted}`, "已删除", "var(--text-muted)", "trash-2");
+		mk(`${net >= 0 ? "+" : ""}${fmtCount(net)}`, "净字数", SEMANTIC_COLOR.net, "file-text", `${net >= 0 ? "+" : ""}${net} 字`);
 		// 已勾选卡：保留数字元素引用，勾选变化时由 syncPicked() 实时刷新（避免整树重渲）
 		const pc = cards.createDiv({ cls: "vc-stg-stat" });
 		lay(pc, { padding: "8px 6px", borderRadius: "8px", textAlign: "center", cursor: "default" });
+		const phead = pc.createDiv({ cls: "vc-stg-stat-head" });
+		const pico = phead.createSpan({ cls: "vc-stg-stat-ico" });
+		setIcon(pico, "check-square");
+		vis(pico, { color: "var(--interactive-accent)" });
+		const pl = phead.createSpan({ cls: "vc-stg-stat-label", text: "已勾选" });
+		vis(pl, { fontSize: "11px", color: "var(--text-muted)" });
 		const pn = pc.createDiv();
 		pn.textContent = stat.text;
 		pn.title = stat.title;
-		vis(pn, { fontSize: "clamp(14px, 4vw, 18px)", fontWeight: "700", color: "var(--interactive-accent)" });
-		const pl = pc.createDiv();
-		pl.textContent = "已勾选";
-		vis(pl, { fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" });
+		vis(pn, { fontSize: "clamp(14px, 4vw, 18px)", fontWeight: "700", color: "var(--interactive-accent)", marginTop: "3px" });
 		this.pickedNumEl = pn;
 	}
 
@@ -1069,17 +1078,13 @@ export class StagingView extends ItemView {
 		const head = card.createDiv({ cls: "vc-panel-head vc-staging-listhead" });
 		const countEl = head.createSpan({ cls: "vc-staging-count" });
 		// VC-32：日期分组的整体展开 / 折叠总控（只作用于可见桶，不改「共 N 项」文案）
-		const expandAll = head.createEl("button", { cls: "vc-staging-expandall", text: "全部展开" });
-		expandAll.type = "button";
-		expandAll.title = "展开所有日期分组";
-		expandAll.addEventListener("click", () => {
+		// 2026-12-02 任务③：文字版「全部展开/全部折叠」在 360px 卡头里各占 60px，
+		// 把「共 N 项」挤成一行放不下 → 改纯图标（26px，手机 34px），title/aria 保留原说明。
+		iconBtn(head, ICON_EXPAND_ALL, "全部展开 · 日期分组", "vc-staging-expandall", () => {
 			this.bucketCollapsed.clear();
 			this.renderListInner();
 		});
-		const collapseAll = head.createEl("button", { cls: "vc-staging-collapseall", text: "全部折叠" });
-		collapseAll.type = "button";
-		collapseAll.title = "折叠所有日期分组";
-		collapseAll.addEventListener("click", () => {
+		iconBtn(head, ICON_COLLAPSE_ALL, "全部收起 · 日期分组", "vc-staging-collapseall", () => {
 			for (const bucket of STAGING_DATE_BUCKETS) this.bucketCollapsed.add(bucket.key);
 			this.renderListInner();
 		});
@@ -1142,6 +1147,18 @@ export class StagingView extends ItemView {
 		if (visible.length === 0) {
 			const empty = list.createDiv({ cls: "vc-stg-filter-empty" });
 			empty.textContent = "没有符合当前筛选 / 搜索的暂存项。";
+			// VC-R7：空态给下一步动作，别让用户对着一句「没有」猜怎么恢复。
+			const reset = empty.createEl("button", { cls: "vc-stg-filter-reset", text: "清除筛选 / 搜索" });
+			reset.addEventListener("click", () => {
+				this.query = "";
+				this.filter = "all";
+				const searchEl = list.ownerDocument.querySelector<HTMLInputElement>(".vc-stg-search");
+				if (searchEl) searchEl.value = "";
+				for (const chip of Array.from(list.ownerDocument.querySelectorAll<HTMLElement>(".vc-stg-chip"))) {
+					chip.toggleClass("is-on", chip.dataset.filter === "all");
+				}
+				this.renderListInner();
+			});
 			list.scrollTop = top;
 			this.syncPicked();
 			return;
@@ -1150,7 +1167,9 @@ export class StagingView extends ItemView {
 		for (const g of GROUPS) {
 			const group = visible.filter((i) => i.status === g.key);
 			if (!group.length) continue;
-			const title = list.createDiv({ text: `${g.label}（${group.length}）` });
+			const title = list.createDiv({ cls: "vc-staging-group-title" });
+			setIcon(title.createSpan({ cls: `vc-staging-group-ico vc-ico--${g.tone}` }), g.icon);
+			title.createSpan({ text: `${g.label}（${group.length}）` });
 			vis(title, { fontSize: "12.5px", fontWeight: "600", color: "var(--text-normal)", padding: "6px 0 3px" });
 			// 模糊日期分割线：把几百项的平铺切成「今天 / 昨天 / 一周内 / …」几段，好扫读。
 			// 每组开头都要一条（含第一条），组内只在跨桶时插入；带桶内计数。
@@ -1527,12 +1546,15 @@ export class StagingView extends ItemView {
 		const bar = wrap.createDiv();
 		bar.addClass("vc-date-toolbar");
 		lay(bar, { display: "flex", flexWrap: "wrap", gap: "6px", padding: "0 0 8px" });
-		const toggle = bar.createEl("button", { text: this.dateAllCollapsed() ? "展开全部" : "折叠全部" });
-		vis(toggle, {
-			fontSize: "12px", padding: "2px 10px", borderRadius: "999px", cursor: "pointer",
-			border: "1px solid var(--background-modifier-border)", background: "transparent", color: "var(--text-normal)",
-		});
-		toggle.addEventListener("click", () => this.toggleDateAll());
+		// 2026-12-05：文字二态钮 → 两颗固定语义图标钮（当前没意义的那颗置灰）
+		const bExpand = iconBtn(bar, ICON_EXPAND_ALL, "全部展开 · 日期分组", "vc-date-fold-btn", () =>
+			this.setDateAllCollapsed(false),
+		);
+		bExpand.disabled = !this.dateAllCollapsed();
+		const bCollapse = iconBtn(bar, ICON_COLLAPSE_ALL, "全部折叠 · 日期分组", "vc-date-fold-btn", () =>
+			this.setDateAllCollapsed(true),
+		);
+		bCollapse.disabled = this.dateAllCollapsed();
 		const mgmt = bar.createEl("button", { text: "重要日期" });
 		vis(mgmt, {
 			fontSize: "12px", padding: "2px 10px", borderRadius: "999px", cursor: "pointer",
@@ -1554,15 +1576,11 @@ export class StagingView extends ItemView {
 				display: "flex", alignItems: "center", gap: "7px", cursor: "pointer",
 				padding: "7px 9px", borderRadius: "9px", margin: "8px 0 3px",
 			});
-			vis(yRow, {
-				background: "color-mix(in srgb, var(--vc-moss) 15%, var(--background-secondary))",
-				borderLeft: "4px solid var(--vc-moss)",
-			});
-			const yColor = firstHitColor(year.months.flatMap((m) => m.paths));
-			if (yColor) this.appendDateMark(yRow, yColor);
+			// 261201：日期树去彩色边条与 emoji，统一线性图标 + 文字层级
 			this.dateCaret(yRow, yOpen);
-			const yIcon = yRow.createSpan({ text: "📁" });
-			vis(yIcon, { fontSize: "15px", flexShrink: "0", lineHeight: "1" });
+			const yIcon = yRow.createSpan();
+			setIcon(yIcon, "folder-open");
+			vis(yIcon, { color: "var(--text-muted)", flexShrink: "0", lineHeight: "1" });
 			const yt = yRow.createSpan({ text: year.year === UNKNOWN_LABEL ? UNKNOWN_LABEL : `${year.year} 年` });
 			vis(yt, { fontSize: "14px", fontWeight: "700", color: "var(--text-normal)" });
 			this.dateCount(yRow, year.count, this.folderWordsYear(year));
@@ -1584,15 +1602,10 @@ export class StagingView extends ItemView {
 					display: "flex", alignItems: "center", gap: "6px", cursor: "pointer",
 					padding: "5px 9px", borderRadius: "8px", margin: "2px 0 2px 14px",
 				});
-				vis(mRow, {
-					background: "color-mix(in srgb, var(--vc-moss) 8%, var(--background-secondary))",
-					borderLeft: "3px solid color-mix(in srgb, var(--vc-moss) 55%, transparent)",
-				});
-				const mColor = firstHitColor(month.paths);
-				if (mColor) this.appendDateMark(mRow, mColor);
 				this.dateCaret(mRow, mOpen);
-				const mIcon = mRow.createSpan({ text: "📂" });
-				vis(mIcon, { fontSize: "13px", flexShrink: "0", lineHeight: "1" });
+				const mIcon = mRow.createSpan();
+				setIcon(mIcon, "folder-closed");
+				vis(mIcon, { color: "var(--text-faint)", flexShrink: "0", lineHeight: "1" });
 				const mt = mRow.createSpan({ text: `${Number(month.month)} 月 · ${month.key}` });
 				vis(mt, { fontSize: "13px", fontWeight: "600", color: "var(--text-normal)" });
 				this.dateCount(mRow, month.paths.length, this.folderWordsMonth(month));
@@ -1610,13 +1623,6 @@ export class StagingView extends ItemView {
 	}
 
 	/** 在行首插入一条彩色竖条（命中重要日期的标记；颜色内联，避开品牌色与收藏色）。 */
-	private appendDateMark(row: HTMLElement, color: string): void {
-		const mark = row.createSpan();
-		lay(mark, { width: "3px", alignSelf: "stretch", borderRadius: "2px", marginRight: "4px", flexShrink: "0" });
-		vis(mark, { background: color });
-		row.insertBefore(mark, row.firstChild);
-	}
-
 	/** 某条重要日期对应批次文件的活跃度（总/活）；活跃 = mtime 在近 ACTIVE_WINDOW_DAYS 天内有修改。 */
 	private activityForDate(d: ImportantDate): { total: number; active: number } {
 		const { startMs, endMs } = rangeOf(d);
@@ -1692,36 +1698,28 @@ export class StagingView extends ItemView {
 		// 冷热档位（供 CSS 画可扫读色带）；当前打开条目高亮（与增量档 active 一致）
 		row.dataset.heat = tier;
 		if (path === this.activePath) row.addClass("is-active");
-		// 命中重要日期：行首彩色竖条 + hover 提示备注名
-		const markColor = this.dateColorByPath.get(path);
-		if (markColor) {
-			this.appendDateMark(row, markColor);
-			const label = this.dateLabelByPath.get(path);
-			if (label) row.title = `${path} · 重要日期：${label}`;
-		}
-		// 左侧导轨：热=暖橙、冷=冷蓝灰、温=淡灰导轨（同时体现层级缩进与冷热）
-		const heatColor =
-			tier === "hot" ? "var(--vc-hot, #e8703a)" : tier === "cold" ? "var(--vc-cold, #5b7d93)" : "var(--background-modifier-border)";
+		// 261201：重要日期保留文字提示，去掉彩色竖条；冷热档也不再用颜色
+		const label = this.dateLabelByPath.get(path);
+		if (label) row.title = `${path} · 重要日期：${label}`;
 		lay(row, {
-			display: "flex", flexDirection: "column", gap: "1px", cursor: "pointer",
-			padding: `5px 6px 5px ${indentPx}px`, margin: `0 0 3px 14px`,
-			borderLeft: `4px solid ${heatColor}`,
+			display: "flex", flexDirection: "column", gap: "3px", cursor: "pointer",
+			padding: `7px 8px 7px ${indentPx}px`, margin: `0 0 5px 14px`,
+			borderLeft: "1px solid var(--background-modifier-border)",
 		});
-		// 第一行：热冷圆点 + 文件名 + 打开按钮
+		// 第一行：线性文件图标 + 文件名 + 打开按钮
 		const line1 = row.createDiv();
 		lay(line1, { display: "flex", alignItems: "center", gap: "6px" });
-		if (tier === "hot" || tier === "cold") {
-			const dot = line1.createSpan();
-			lay(dot, { width: "6px", height: "6px", borderRadius: "50%", flexShrink: "0" });
-			vis(dot, { background: heatColor });
-		}
+		const fileIco = line1.createSpan();
+		setIcon(fileIco, "file-text");
+		vis(fileIco, { color: "var(--text-faint)", flexShrink: "0", lineHeight: "1" });
 		const name = line1.createSpan({ text: shortName(path) });
 		lay(name, { flex: "1 1 auto", minWidth: "0" });
 		vis(name, {
 			fontSize: "12.5px", color: "var(--text-normal)",
 			overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
 		});
-		const open = line1.createEl("button", { text: "↗" });
+		const open = line1.createEl("button");
+		setIcon(open, "external-link");
 		lay(open, { marginLeft: "auto", flexShrink: "0" });
 		vis(open, {
 			fontSize: "11px", padding: "0 5px", borderRadius: "6px", cursor: "pointer",
@@ -1730,8 +1728,10 @@ export class StagingView extends ItemView {
 		open.title = "在编辑器中打开";
 		// 第二行：字数（k/w 缩写，与全站口径一致）
 		const words = this.dateWords.get(path) ?? 0;
-		const line2 = row.createDiv({ text: `✍ ${fmtCount(words)} 字` });
-		vis(line2, { fontSize: "11px", color: "var(--text-faint)", paddingLeft: "12px" });
+		const line2 = row.createDiv();
+		setIcon(line2.createSpan(), "pen-line");
+		line2.createSpan({ text: `${fmtCount(words)} 字` });
+		vis(line2, { display: "flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "var(--text-faint)", paddingLeft: "12px" });
 		row.addEventListener("click", go);
 		open.addEventListener("click", (e) => {
 			e.stopPropagation();
@@ -1749,13 +1749,10 @@ export class StagingView extends ItemView {
 			display: "flex", alignItems: "center", gap: "6px", cursor: "pointer",
 			padding: "4px 9px", borderRadius: "7px", margin: "6px 0 2px 28px",
 		});
-		vis(dRow, {
-			background: "color-mix(in srgb, var(--vc-moss) 4%, var(--background-secondary))",
-			borderLeft: "2px solid color-mix(in srgb, var(--vc-moss) 35%, transparent)",
-		});
 		this.dateCaret(dRow, dOpen);
-		const dIcon = dRow.createSpan({ text: "📅" });
-		vis(dIcon, { fontSize: "12px", flexShrink: "0", lineHeight: "1" });
+		const dIcon = dRow.createSpan();
+		setIcon(dIcon, "calendar-days");
+		vis(dIcon, { color: "var(--text-faint)", flexShrink: "0", lineHeight: "1" });
 		const dt = dRow.createSpan({ text: `${Number(day.day)} 日` });
 		vis(dt, { fontSize: "12px", fontWeight: "600", color: "var(--text-normal)" });
 		this.dateCount(dRow, day.paths.length, this.folderWordsDay(day));
@@ -1834,7 +1831,12 @@ export class StagingView extends ItemView {
 
 	/** 折叠全部 / 展开全部（「按日期」档时间树，含日层级）。 */
 	private toggleDateAll(): void {
-		if (this.dateAllCollapsed()) {
+		this.setDateAllCollapsed(!this.dateAllCollapsed());
+	}
+
+	/** 显式设定全展开/全折叠（2026-12-05：给两颗固定语义图标钮用，不再靠 toggle 猜状态）。 */
+	private setDateAllCollapsed(collapsed: boolean): void {
+		if (!collapsed) {
 			this.dateCollapsed.clear();
 		} else {
 			const all = new Set<string>();

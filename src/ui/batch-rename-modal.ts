@@ -13,8 +13,9 @@ import {
 	type BatchRenameInput,
 } from "../core/card-nav";
 import { injectVcFeatureStyles } from "./components";
+import { ModalShell } from "./modal-shell";
 
-export class BatchRenameModal extends Modal {
+export class BatchRenameModal extends ModalShell {
 	private aInput!: HTMLInputElement;
 	private bInput!: HTMLInputElement;
 	private modeSel!: HTMLSelectElement;
@@ -31,10 +32,9 @@ export class BatchRenameModal extends Modal {
 
 	async onOpen(): Promise<void> {
 		injectVcFeatureStyles();
-		const { contentEl } = this;
-		contentEl.empty();
+		// P3（2026-12-05）：裸 Modal 收进外壳——标题进栏、执行/取消进底栏
+		const contentEl = this.buildShell(`批量重命名（${this.files.length} 篇）`, "text-cursor-input", { size: "md" });
 		contentEl.addClass("vc-sm");
-		contentEl.createEl("h3", { text: `批量重命名（${this.files.length} 篇）` });
 		contentEl.createDiv({
 			cls: "vc-sm-hint",
 			text: "只改标题文字，不碰编号前缀；执行后可用命令面板「撤销整理」还原，双链会自动更新。",
@@ -64,7 +64,8 @@ export class BatchRenameModal extends Modal {
 
 		this.previewEl = contentEl.createDiv({ cls: "vc-sm-outline" });
 
-		const actions = contentEl.createDiv({ cls: "vc-sm-actions" });
+		const actions = this.footEl;
+		actions.addClass("vc-sm-actions");
 		this.goBtn = actions.createEl("button", {
 			cls: "vc-sm-jump-outline",
 			text: "执行",

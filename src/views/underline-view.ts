@@ -9,6 +9,7 @@
 // 任何按字符下标改写的操作（移除）都必须先重新读取并重提取，拿新下标再改，
 // 否则会把正文截断（这是打磨时重点修掉的坑）。
 import { ItemView, MarkdownView, Notice, TFile, WorkspaceLeaf, setIcon } from "obsidian";
+import { iconBtn, ICON_EXPAND_ALL, ICON_COLLAPSE_ALL } from "../ui/icon-button";
 import type VaultChangelog from "../main";
 import { openMoreMenu } from "../ui/more-menu";
 import {
@@ -56,8 +57,16 @@ export class UnderlineView extends ItemView {
 	 想看全文的人不该每换一篇就再点一次。
 	 */
 	private allExpanded = false;
+	/**
+	 * 逐行展开态（2026-11-27 修「点开又收起」）：原先只靠 DOM class `vc-expanded`，
+	 * 300ms 内的 editor-change / 切文件触发 renderRows() 重建就打回默认。
+	 * 改用 rowKey 持久化到视图内存，renderRow 回显；切文件仍保留（与 allExpanded 同策略）。
+	 */
+	private expandedKeys = new Set<string>();
 	/** 「全部展开 / 收起」按钮引用：没有可展开的内容时把它藏起来（避免摆了点了没用）。 */
 	private expandAllBtn: HTMLButtonElement | null = null;
+	/** 「全部收起」图标钮（与 expandAllBtn 一起隐藏，避免只剩一半动作）。 */
+	private collapseAllBtn: HTMLButtonElement | null = null;
 	/** 「复制全部」按钮引用：没有标记时同样藏起来。 */
 	private copyAllBtn: HTMLButtonElement | null = null;
 	/** 展示范围：doc=本文档（默认，只读当前打开的这一篇）；files=全库「有标记的文档」清单。 */
@@ -210,24 +219,28 @@ export class UnderlineView extends ItemView {
 			this.mode = this.mode === "u" ? "strike" : this.mode === "all" ? "u" : "all";
 			this.render();
 		});
-		// 全局展开 / 收起：长列表逐条点「展开全文」太累
-		const expAll = tools.createEl("button", {
-			cls: "vc-ul-mode vc-ul-expandall",
-			text: this.allExpanded ? "全部收起" : "全部展开",
+		// 全局展开 / 收起（2026-12-02 任务③）：原来是一颗在「全部展开 / 全部收起」之间反复
+		// 改文案的文字钮 —— 文案一变宽度就跳，而且一次只做一半的事。改成两颗纯图标，各管一件。
+		// 作用对象只有「标记正文」，与视图头部卡片的收起 / 展开无关（不要混为一谈）。
+		const expAll = iconBtn(tools, ICON_EXPAND_ALL, "全部展开 · 标记正文", "vc-ul-expandall", () => {
+			this.allExpanded = true;
+			this.render();
 		});
-		expAll.setAttribute("title", "一次展开 / 收起列表里所有标记的正文");
-		// 防御：测试用 Object.create 不走构造器，实例字段可能未初始化（同 mode 的处理）→ 显式判 true
-		expAll.setAttribute("aria-pressed", String(this.allExpanded === true));
-		expAll.addEventListener("click", () => {
-			this.allExpanded = !this.allExpanded;
+		const colAll = iconBtn(tools, ICON_COLLAPSE_ALL, "全部收起 · 标记正文", "vc-ul-collapseall", () => {
+			this.allExpanded = false;
+			// 收起时清空逐行态，否则「全部收起」后重渲染仍从 Set 回显为展开
+			this.expandedKeys.clear();
 			this.render();
 		});
 		this.expandAllBtn = expAll;
+		this.collapseAllBtn = colAll;
 		// 复制本文全部划线内容（2026-11-01 用户新增诉求）：一颗按钮，复制列表当前显示的每一处。
 		// 注意口径 = **当前列表**（含搜索过滤 / 当前类型），不是"文件里所有类型" ——
 		// 用户先筛再复制是最自然的用法，通知里会报条数，不会有歧义。
+		// T5 S2：复制是「操作」，与模式切换/展开开关不同角色——
+		// 降级为无框文字按钮，避免三颗同形态胶囊让人误以为是同级模式选项。
 		const copyAll = tools.createEl("button", {
-			cls: "vc-ul-mode vc-ul-copyall",
+			cls: "vc-ul-quiet vc-ul-copyall",
 			text: "复制全部",
 		});
 		copyAll.setAttribute("title", "复制列表当前显示的全部标记内容（搜索过滤会生效）");
@@ -383,12 +396,15 @@ export class UnderlineView extends ItemView {
 				}),
 
 			);
-			this.expandAllBtn?.addClass("vc-ul-hide"); // 没有可展开的内容时收起这个按钮
+			// 没有可展开的内容时把两颗图标一起藏起来（只藏一半会出现"能收不能展"）
+			this.expandAllBtn?.addClass("vc-ul-hide");
+			this.collapseAllBtn?.addClass("vc-ul-hide");
 			this.copyAllBtn?.addClass("vc-ul-hide");
 			this.listEl = null;
 			return;
 		}
 		this.expandAllBtn?.removeClass("vc-ul-hide");
+		this.collapseAllBtn?.removeClass("vc-ul-hide");
 		this.copyAllBtn?.removeClass("vc-ul-hide");
 
 		// —— 搜索框：按内容过滤（只重画列表，不整页重建，保住输入焦点）——
@@ -578,8 +594,10 @@ export class UnderlineView extends ItemView {
 		// 正文：默认两行截断，点击（或回车）展开/收起
 		// 正文直接展示纯文字（不画下划线 / 删除线样式）：再画一遍反而像"双重标记"，且干扰阅读
 		const txt = row.createDiv({ cls: "vc-ul-text", text: it.text });
-		// 全局展开态下，行一建出来就是展开的（与 head 的按钮态一致）
-		if (this.allExpanded) txt.addClass("vc-expanded");
+		// 展开态从 Set 回显（2026-11-27）：全局展开时所有行都开；否则只看这一行之前是否被用户点开过。
+		// 防御：测试用 Object.create 不走构造器，字段可能未初始化（同 allExpanded 的处理）。
+		if (!this.expandedKeys) this.expandedKeys = new Set<string>();
+		if (this.allExpanded || this.expandedKeys.has(rowKey(it))) txt.addClass("vc-expanded");
 		txt.setAttribute("title", it.text);
 		txt.setAttribute("role", "button");
 		txt.setAttribute("tabindex", "0");
@@ -594,6 +612,11 @@ export class UnderlineView extends ItemView {
 		};
 		const toggle = (): boolean => {
 			const on = txt.classList.toggle("vc-expanded");
+			// 同步到真相源：重渲染后靠它回显，不再被 renderRows() 打回默认
+			if (!this.expandedKeys) this.expandedKeys = new Set<string>();
+			const key = rowKey(it);
+			if (on) this.expandedKeys.add(key);
+			else this.expandedKeys.delete(key);
 			syncExp(on); // 点正文展开时，下方按钮文案也要跟着变（否则两处状态打架）
 			return on;
 		};
@@ -610,15 +633,35 @@ export class UnderlineView extends ItemView {
 		// 布局（2026-11-01 用户）：展开在**左下**、⋯ 在**右下**，两者不再挨在一起（原来读成一串）。
 		const actions = row.createDiv({ cls: "vc-ul-actions" });
 		if (chars > 60) {
+			// 文案与 txt 的展开态同源：重渲染后逐行展开也要显示「收起」，否则两处打架
+			const isExpanded = this.allExpanded || (this.expandedKeys?.has(rowKey(it)) ?? false);
 			expBtn = actions.createEl("button", {
 				cls: "vc-ul-act vc-ul-expand",
-				text: this.allExpanded ? "收起" : `展开（${chars} 字）`,
+				text: isExpanded ? "收起" : `展开（${chars} 字）`,
 			});
 			expBtn.setAttribute("aria-label", `第 ${it.line} 行${kindLabel}，展开或收起全文（${chars} 字）`);
 			expBtn.addEventListener("click", () => {
 				void toggle();
 			});
 		}
+		// 2026-12-05（按 R4 定稿档）：跳转 / 移除是最高频的两颗，直接露出来（纯图标 + aria），
+		// 不再全部塞进 ⋯ —— 侧栏里「点 ⋯ 再找移除」要点两层，实测最容易点错。
+		const jump = actions.createEl("button", { cls: "vc-ul-act vc-ul-jump" });
+		setIcon(jump, "crosshair");
+		jump.title = `跳转到第 ${it.line} 行`;
+		jump.setAttribute("aria-label", `跳转到第 ${it.line} 行`);
+		jump.addEventListener("click", (e) => {
+			e.stopPropagation();
+			void this.jumpTo(it.line);
+		});
+		const del = actions.createEl("button", { cls: "vc-ul-act vc-ul-del" });
+		setIcon(del, "trash-2");
+		del.title = it.kind === "u" ? "移除这处划线" : "移除这处删除线";
+		del.setAttribute("aria-label", it.kind === "u" ? "移除这处划线" : "移除这处删除线");
+		del.addEventListener("click", (e) => {
+			e.stopPropagation();
+			void this.removeAt(it, idx);
+		});
 		const more = actions.createEl("button", { cls: "vc-ul-act vc-ul-more" });
 		setIcon(more, "more-horizontal");
 		more.title = "更多操作：跳转 / 复制 / 移除";

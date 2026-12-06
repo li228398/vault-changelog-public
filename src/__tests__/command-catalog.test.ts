@@ -65,11 +65,11 @@ function mainTsCommandIds(): string[] {
 }
 
 describe("命令目录：数量 / 唯一性 / 回调形态", () => {
-	it("registerCommands 能完整跑完并注册 89 条（含 note-refactor 1 条 + roam 2 条 + 频道 3 条）", () => {
+	it("registerCommands 能完整跑完并注册 90 条（含 note-refactor 1 条 + roam 2 条 + 频道 3 条 + VC-R4 复制摘要 1 条）", () => {
 		const { plugin, cmds } = stubPlugin();
 		registerCommands(plugin);
 		// 若实现增删命令，这条会红 —— 请同步更新数字与文档里的命令数口径
-		expect(cmds.length).toBe(89);
+		expect(cmds.length).toBe(91); // 2026-12-05 新增 open-home
 	});
 
 	it("每条命令都有 id / name，且 id 不以空白开头", () => {
@@ -116,7 +116,8 @@ describe("命令目录：数量 / 唯一性 / 回调形态", () => {
 		// 2026-11-18 新增「今天（此刻该干什么）」→ 108（三插件意义层总入口）
 		// 2026-11-19 新增「诊断视图切换入口」→ 109（排查用户侧入口是否真的注入）
 		// 2026-11-22 频道视图新增「打开频道 / 下一个频道 / 上一个频道」→ 112
-		expect(ids.length).toBe(112);
+		// 2026-11-26 VC-R4 新增「复制仓库脉搏摘要」→ 113
+		expect(ids.length).toBe(114); // 2026-12-05 新增 open-home
 	});
 
 	it("命令显示名不重复（面板里两条同名会让人以为点错）", () => {

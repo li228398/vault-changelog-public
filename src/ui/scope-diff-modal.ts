@@ -96,7 +96,7 @@ export class ScopeDiffModal extends ModalShell {
 
 		const list = contentEl.createDiv({ cls: "vc-scope-list" });
 		if (!agg.length) {
-			list.appendChild(buildEmptyState({ icon: "layers", text: "该范围内没有符合条件的变动。" }));
+			list.appendChild(buildEmptyState({ icon: "layers", text: "该范围内没有符合条件的变动。", sub: "试试放宽筛选条件或改选更大的时间范围。" }));
 			return;
 		}
 		// 预计算每个文件在范围内最早的一次变动，用于定位「上一版本」基线。

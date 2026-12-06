@@ -1,21 +1,25 @@
-// 阅读详情模态（阶段一：基于现有日期字段，无阅读计时）
-// 灵感来自微信读书的「阅读详情」。
+// 阅读详情模态（2026-12-02 按参考图重排信息设计）
 //
-// 阶段一刻意**不编造**任何时间数据：
-//  - 真实阅读时长 / 每次阅读明细 需要新增会话采集（阶段二，默认关），此处统一占位说明；
-//  - 「阅读天数」只能用「跨度天数」表达，且明确标注含多轮借阅；
-//  - 严格沿用 getAddedAt 的 hasTime / 直接标已读(viaDone) 语义，不能把兜底的 00:00 当成真实时刻。
+// 参考图（微信读书式「阅读详情卡」）的信息顺序，落到本仓库口径：
+//   书名 → 作者 · 分类 → 状态 → 累计时长 → 起读·读完 → 划线/高亮块 → 字数
+//   → 阅读进度条 → 批注密度条
+// 刻意不做的三件事（用户 2026-12-02 明确）：
+//   ① 页数 —— 本仓库没有页概念（只有字数），不虚构；
+//   ② 书评 / 「尚无书评」/ 红色「讫」印章 —— 用户不做书评，别留空占位；
+//   ③ 想法条数 —— 没有该字段，第二列改成**高亮块**（全库级批注）。
+// 批注密度口径：划线 ×1 + 高亮块 ×3（用户给定权重），见 core/reading-note-stats.ts。
+//
+// 时间数据的历史约束（阶段一留下的）仍然有效：
+//  - 真实阅读时长 / 次数来自阅读会话采集，默认关；未启用时如实显示「—」；
+//  - 「跨度天数」明确标注含多轮借阅；
+//  - getAddedAt 缺字段时会兜底成「开始日期 00:00」，不能当成真实时刻。
 
 import { App, TFile } from "obsidian";
 import type VaultChangelog from "../main";
 import { ModalShell } from "./modal-shell";
-import {
-	getReadingStatus,
-	getReadingDates,
-	getAddedAt,
-	getNoteWordCount,
-} from "../reading-status";
+import { getReadingStatus, getReadingDates, getAddedAt, getNoteWordCount } from "../reading-status";
 import { getReadingSessionService, fmtDuration } from "../core/reading-session";
+import { countAnnotation, densityRatio } from "../core/reading-note-stats";
 
 /** YYYY-MM-DD → 本地 0 点 Date（非法返回 null）。 */
 function parseDay(s: string): Date | null {
@@ -30,6 +34,30 @@ function dayDiff(a: string, b: string): number {
 	const db = parseDay(b);
 	if (!da || !db) return -1;
 	return Math.round((db.getTime() - da.getTime()) / 86400000);
+}
+
+/** 正文「阅读到」标记行的百分比（10 步进，取最远标记行）；无标记返回 -1。 */
+function progressFromMark(text: string): number {
+	let bestLine = -1;
+	let bestPct = -1;
+	const re = /📖\s*阅读到[:：]\s*(\d+)\s*[（(]\s*(\d+)%\s*[）)]/g;
+	let m: RegExpExecArray | null;
+	while ((m = re.exec(text)) !== null) {
+		const line = parseInt(m[1], 10);
+		const pct = parseInt(m[2], 10);
+		if (line > bestLine) {
+			bestLine = line;
+			bestPct = pct;
+		}
+	}
+	return bestPct;
+}
+
+/** 状态 → 圆点配色类（已读绿 / 在读琥珀 / 未读灰） */
+function statusDotCls(status: string): string {
+	if (status === "已读") return "is-done";
+	if (status === "在读") return "is-reading";
+	return "is-todo";
 }
 
 export class ReadingDetailModal extends ModalShell {
@@ -56,151 +84,151 @@ export class ReadingDetailModal extends ModalShell {
 		// getAddedAt 缺字段时会退回「开始日期 00:00」，不能误当成真实时刻。
 		const rawAdded = fm["添加时间"];
 		const hasTime =
-			typeof rawAdded === "string" &&
-			/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(rawAdded.trim());
+			typeof rawAdded === "string" && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(rawAdded.trim());
 		const viaDone = !dates.start && !hasTime;
 
-		// ── 标题区 ──
-		const titleRow = document.createElement("div");
-		titleRow.className = "vc-rd-title";
-		const nameEl = document.createElement("span");
-		nameEl.className = "vc-rd-name";
-		nameEl.textContent = this.file.basename;
-		const statusEl = document.createElement("span");
-		statusEl.className = "vc-rd-status";
-		statusEl.textContent = status;
-		titleRow.append(nameEl, statusEl);
-		contentEl.appendChild(titleRow);
+		// ── 标题区：书名 + 状态圆点 ──
+		const titleRow = contentEl.createDiv({ cls: "vc-rd-title" });
+		titleRow.createSpan({ cls: "vc-rd-name", text: this.file.basename });
+		const statusEl = titleRow.createSpan({ cls: "vc-rd-status" });
+		statusEl.createSpan({ cls: `vc-rd-dot ${statusDotCls(status)}` });
+		statusEl.createSpan({ text: status });
 
-		// ── Hero 大数字区 ──
-		const hero = document.createElement("div");
-		hero.className = "vc-rd-hero";
-
-		// 阅读天数：阶段一只能是跨度天数
-		let daysText = "—";
-		let daysSub = "需要阅读计时";
-		if (viaDone) {
-			daysText = "—";
-			daysSub = "直接标已读，无开始记录";
-		} else if (dates.start && dates.done) {
-			const span = dayDiff(dates.start, dates.done) + 1;
-			daysText = span > 0 ? String(span) : "—";
-			daysSub = "跨度天数（含多轮借阅）";
-		} else if (dates.start) {
-			daysText = "·";
-			daysSub = "尚未读完";
+		// ── 副标题：作者 · 分类（都没有就整行不出现，不留空占位）──
+		const authorRaw = fm["作者"] ?? fm["author"];
+		const author = typeof authorRaw === "string" ? authorRaw.trim() : "";
+		const seg = this.file.path.split("/");
+		const category = seg.length > 1 ? seg[0] : "";
+		const subParts = [author, category].filter(Boolean);
+		if (subParts.length > 0) {
+			contentEl.createDiv({ cls: "vc-rd-sub", text: subParts.join(" · ") });
 		}
 
-		const cell = (value: string, label: string, sub: string) => {
-			const c = document.createElement("div");
-			c.className = "vc-rd-cell";
-			const v = document.createElement("div");
-			v.className = "vc-rd-cell-val";
-			v.textContent = value;
-			const l = document.createElement("div");
-			l.className = "vc-rd-cell-lbl";
-			l.textContent = label;
-			const s = document.createElement("div");
-			s.className = "vc-rd-cell-sub";
-			s.textContent = sub;
-			c.append(v, l, s);
-			return c;
-		};
-
-		// 阶段二：会话采集（阅读时长/次数/最后阅读）。先占位，异步补齐真实数据（不阻塞弹窗）。
-		const totalCell = cell("—", "总阅读时长", "统计中…");
-		const daysCell = cell(daysText, "阅读天数", daysSub);
-		const countCell = cell("—", "阅读次数", "统计中…");
-		hero.append(totalCell, daysCell, countCell);
-		contentEl.appendChild(hero);
-		void (async () => {
-			const setCell = (el: HTMLElement, val: string, sub: string) => {
-				if (!el.isConnected) return; // 弹窗已关
-				const v = el.querySelector(".vc-rd-cell-val");
-				const s = el.querySelector(".vc-rd-cell-sub");
-				if (v) v.textContent = val;
-				if (s) s.textContent = sub;
-			};
-			const svc = getReadingSessionService();
-			if (!svc) {
-				setCell(totalCell, "—", "阅读会话采集未启用");
-				setCell(countCell, "—", "阅读会话采集未启用");
-				return;
-			}
-			const st = await svc.getNoteStats(this.file.path);
-			if (st.secs > 0) {
-				setCell(totalCell, fmtDuration(st.secs), "本插件会话累计");
-				setCell(
-					countCell,
-					String(st.sessions),
-					st.lastTs
-						? `最后阅读 ${new Date(st.lastTs).toLocaleDateString()}`
-						: "本插件会话累计",
-				);
-			} else {
-				setCell(totalCell, "—", "暂无阅读会话记录");
-				setCell(countCell, "—", "暂无阅读会话记录");
-			}
-		})();
-
-		// ── 关键字段 ──
-		const fields = document.createElement("div");
-		fields.className = "vc-rd-fields";
+		// ── 字段条 ──
+		const fields = contentEl.createDiv({ cls: "vc-rd-fields" });
 		const field = (label: string, value: string, note?: string) => {
-			const row = document.createElement("div");
-			row.className = "vc-rd-field";
-			const l = document.createElement("span");
-			l.className = "vc-rd-field-lbl";
-			l.textContent = label;
-			const v = document.createElement("span");
-			v.className = "vc-rd-field-val";
-			v.textContent = value;
-			row.append(l, v);
-			if (note) {
-				const n = document.createElement("span");
-				n.className = "vc-rd-field-note";
-				n.textContent = note;
-				row.appendChild(n);
-			}
+			const row = fields.createDiv({ cls: "vc-rd-field" });
+			row.createSpan({ cls: "vc-rd-field-lbl", text: label });
+			row.createSpan({ cls: "vc-rd-field-val", text: value });
+			if (note) row.createSpan({ cls: "vc-rd-field-note", text: note });
 			return row;
 		};
 
-		fields.appendChild(
-			field("开始日期", dates.start ?? "—", viaDone ? "直接标为已读，没有借阅起点" : undefined),
-		);
-		// 无真实时分时 getAddedAt 会兜底成「开始日期 00:00」——那是占位不是真实时刻，
-		// 这里只取日期部分，避免把兜底的 00:00 渲染成一个看起来精确的时间。
-		const addedDisplay = addedAt ? (hasTime ? addedAt : addedAt.slice(0, 10)) : "";
-		fields.appendChild(
-			field(
-				"进入在读时间",
-				addedDisplay || "—",
-				hasTime ? "精确到时分" : addedAt ? "仅日期（旧笔记无精确时间）" : undefined,
-			),
-		);
-		fields.appendChild(field("已读日期", dates.done ?? "—"));
-		fields.appendChild(field("阅读进度", fm["阅读进度"] !== undefined ? String(fm["阅读进度"]) : "—"));
-		fields.appendChild(field("评分", fm["评分"] !== undefined ? String(fm["评分"]) : "—"));
-		fields.appendChild(field("字数", `${words} 字`));
-		contentEl.appendChild(fields);
+		// 累计时长 / 起读·读完 / 划线·高亮块 三段都是异步补（要么读会话库、要么读正文）
+		const totalRow = field("累计时长", "—", "统计中…");
+		const totalVal = totalRow.querySelector(".vc-rd-field-val") as HTMLElement;
+		const totalNote = totalRow.querySelector(".vc-rd-field-note") as HTMLElement;
+
+		let cycleNote: string | undefined;
+		if (viaDone) cycleNote = "直接标已读，没有借阅起点";
+		else if (dates.start && dates.done) {
+			const span = dayDiff(dates.start, dates.done) + 1;
+			if (span > 0) cycleNote = `跨度 ${span} 天（含多轮借阅）`;
+		} else if (dates.start) cycleNote = "尚未读完";
+		field("起读 · 读完", `${dates.start ?? "—"} · ${dates.done ?? "—"}`, cycleNote);
+
+		const annoRow = field("划线 / 高亮块", "—", "统计中…");
+		const annoVal = annoRow.querySelector(".vc-rd-field-val") as HTMLElement;
+		const annoNote = annoRow.querySelector(".vc-rd-field-note") as HTMLElement;
+
+		field("字数", `${words.toLocaleString("zh-CN")} 字`);
+		if (fm["评分"] !== undefined) field("评分", String(fm["评分"]));
+
+		// ── 两条统计条：阅读进度 / 批注密度 ──
+		const bar = (label: string, valueText: string, extraCls = "") => {
+			const wrap = contentEl.createDiv({ cls: `vc-rd-bar${extraCls ? ` ${extraCls}` : ""}` });
+			const head = wrap.createDiv({ cls: "vc-rd-bar-head" });
+			head.createSpan({ cls: "vc-rd-bar-lbl", text: label });
+			const val = head.createSpan({ cls: "vc-rd-bar-val", text: valueText });
+			const track = wrap.createDiv({ cls: "vc-rd-bar-track" });
+			const fill = track.createDiv({ cls: "vc-rd-bar-fill" });
+			const note = wrap.createDiv({ cls: "vc-rd-bar-note" });
+			return {
+				set: (ratio: number, text?: string, noteText?: string) => {
+					if (!wrap.isConnected) return;
+					fill.style.width = `${Math.max(0, Math.min(100, Math.round(ratio * 100)))}%`;
+					if (text !== undefined) val.textContent = text;
+					if (noteText !== undefined) note.textContent = noteText;
+				},
+			};
+		};
+
+		// 进度：先按 frontmatter 粗显，正文「阅读到」标记行优先（异步覆盖）
+		let initialProgress = 0;
+		const progRaw = fm["阅读进度"];
+		if (typeof progRaw === "number") initialProgress = Math.max(0, Math.min(100, progRaw));
+		else if (typeof progRaw === "string" && /^\d+(\.?\d*)%?$/.test(progRaw.trim()))
+			initialProgress = Math.max(0, Math.min(100, parseFloat(progRaw)));
+		const progressBar = bar("阅读进度", `${Math.round(initialProgress)}%`);
+		progressBar.set(initialProgress / 100, undefined, "按正文「阅读到」标记行，取最远一处（10% 步进）");
+
+		const densityBar = bar("批注密度", "—", "is-density");
+		densityBar.set(0, "—", "划线 ×1 + 高亮块 ×3；字数越多同量批注越稀");
 
 		// ── 诚实说明 ──
-		const tip = document.createElement("div");
-		tip.className = "vc-rd-tip";
-		tip.textContent =
-			"说明：Obsidian 无法感知你是否真的在读。「总阅读时长 / 阅读次数 / 最后阅读」由「阅读会话采集」统计" +
-			"（失焦、有弹窗、切走时暂停；连续无输入超过封顶时长即停止累计），可在 设置 → 书架与阅读 开关与调参。" +
-			"日期类字段仍是日期级事实，不做估算。";
-		contentEl.appendChild(tip);
+		contentEl.createDiv({
+			cls: "vc-rd-tip",
+			text:
+				"说明：Obsidian 无法感知你是否真的在读。「累计时长」由「阅读会话采集」统计（失焦、有弹窗、" +
+				"切走时暂停；连续无输入超过封顶时长即停止累计），可在 设置 → 书架与阅读 开关与调参。" +
+				"批注只数本插件划线与高亮块（callout 锚点 ^hl-），不含普通高亮与评论；" +
+				"日期类字段仍是日期级事实，不做估算。",
+		});
 
-		const openBtn = document.createElement("button");
-		openBtn.className = "mod-cta";
-		openBtn.textContent = "打开笔记";
+		const openBtn = this.footEl.createEl("button", { cls: "mod-cta", text: "打开笔记" });
 		openBtn.addEventListener("click", () => {
 			this.close();
 			void this.app.workspace.getLeaf(false).openFile(this.file);
 		});
-		this.footEl.appendChild(openBtn);
+
+		// ── 异步补齐：会话时长 → 正文统计 ──
+		void (async () => {
+			const svc = getReadingSessionService();
+			if (!svc) {
+				if (totalNote.isConnected) totalNote.textContent = "阅读会话采集未启用";
+			} else {
+				try {
+					const st = await svc.getNoteStats(this.file.path);
+					if (totalVal.isConnected) {
+						totalVal.textContent = st.secs > 0 ? fmtDuration(st.secs) : "—";
+						totalNote.textContent =
+							st.secs > 0
+								? `${st.sessions} 次会话${st.lastTs ? ` · 最后 ${new Date(st.lastTs).toLocaleDateString()}` : ""}`
+								: "暂无阅读会话记录";
+					}
+				} catch {
+					if (totalNote.isConnected) totalNote.textContent = "会话统计读取失败";
+				}
+			}
+
+			let text = "";
+			try {
+				text = await this.app.vault.cachedRead(this.file);
+			} catch {
+				text = "";
+			}
+			if (!annoVal.isConnected) return;
+
+			const ann = countAnnotation(text, words);
+			annoVal.textContent = `${ann.underlines} 条 / ${ann.highlights} 块`;
+			annoNote.textContent =
+				ann.weight > 0 ? `权重 ${ann.weight}（划线×1 + 高亮块×3）` : "还没有批注";
+
+			// 密度条：权重到 DENSITY_FULL_WEIGHT 即满格；超过照样顶格并显示实际值
+			const ratio = densityRatio(ann.weight);
+			densityBar.set(
+				ratio,
+				String(ann.weight),
+				ann.perKilo > 0
+					? `每千字约 ${ann.perKilo} 个权重 · 划线 ×1 + 高亮块 ×3`
+					: "划线 ×1 + 高亮块 ×3；字数越多同量批注越稀",
+			);
+
+			if (text) {
+				const byMark = progressFromMark(text);
+				if (byMark >= 0) progressBar.set(byMark / 100, `${byMark}%`);
+			}
+		})();
 	}
 
 	onClose(): void {

@@ -245,6 +245,8 @@ export interface VaultChangelogSettings {
 	heatColorMode: HeatColorMode;
 	// 打开看板时自动扫描近期相似文档，提示疑似合并/拆分/重组
 	autoSuspectDetect: boolean;
+	// 打开重复文件卡时是否自动跑 O(n²) 全库比对；默认关，改为手动「开始检测」
+	dupAutoScan: boolean;
 	// 变动浏览器是否显示合并/拆分/重组事件徽章
 	explorerEventBadges: boolean;
 	// 原生文件浏览器增强：文件夹/文件行追加字数·链接·已读进度（x/y）
@@ -607,6 +609,9 @@ export interface VaultChangelogSettings {
 	taskCenterShowDone?: boolean;
 	// 任务中心：每篇笔记最多带多少条已完成（默认 20）：老笔记可能几十上百条，全摊会淹没真正待办
 	taskCenterDonePerFile?: number;
+	/** 首页：启动时在新标签打开首页（默认关）。已有首页标签不重复开。 */
+	homeOpenOnStartup?: boolean;
+	/** 首页：启动时在新标签打开首页（默认关）。已有首页标签不重复开。 */
 	/** 智能自动补全：范围与触发 / 匹配 / 排序配置（旧数据缺省 → 由 normalizeCompletion 补默认）。 */
 	completion?: CompletionSettings;
 	/** 轻量排版整理（Linter）：空行规范化 + 写入修改时间属性（旧数据缺省 → 由 DEFAULT_LINT_SETTINGS 补默认）。 */
@@ -1130,6 +1135,7 @@ export const DEFAULT_SETTINGS: VaultChangelogSettings = {
 	heatThresholds: [4, 9, 19, 49],
 	heatColorMode: "spectral",
 	autoSuspectDetect: true,
+	dupAutoScan: false,
 	explorerEventBadges: true,
 	explorerEnhance: true,
 	wordCountFormat: "short",
@@ -1193,6 +1199,7 @@ export const DEFAULT_SETTINGS: VaultChangelogSettings = {
 	includeFolders: "",
 	includeTags: "",
 	weeklyReport: false,
+	homeOpenOnStartup: false,
 	monthlyReport: false,
 	reportAsNote: true,
 	reportFolder: "_仓库周报",
@@ -1411,7 +1418,7 @@ export class VaultChangelogSettingTab extends PluginSettingTab {
 		{ key: "cardws", label: "🗂️ 卡片工作台", render: (b) => this.renderCardWorkspaceSection(b) },
 			{ key: "completion", label: "⌨️ 智能补全", render: (b) => this.renderCompletionSection(b) },
 			{ key: "km", label: "🗺️ 知识地图", render: (b) => this.renderKnowledgeMapSection(b) },
-			{ key: "outlinecap", label: "📅 大纲收录", render: (b) => this.renderOutlineCaptureSection(b) },
+			{ key: "outlinecap", label: "大纲收录", render: (b) => this.renderOutlineCaptureSection(b) },
 			{ key: "domains", label: "🏷️ 大纲领域", render: (b) => this.renderDomainsSection(b) },
 			{ key: "blockops", label: "🧩 块操作", render: (b) => this.renderBlockOpsSection(b) },
 			];
@@ -1927,6 +1934,20 @@ export class VaultChangelogSettingTab extends PluginSettingTab {
 			});
 
 		new Setting(body)
+			.setName("重复文件卡自动扫描")
+			.setDesc(
+				"默认关闭。开启后，点开「重复文件」卡会立即跑一次全库近似比对（O(n²)，大库可能耗时数秒）；关闭时只显示缓存结果，需点卡片里的「开始检测」才扫描。",
+			)
+			.addToggle((toggle) => {
+				toggle
+					.setValue(this.plugin.settings.dupAutoScan)
+					.onChange(async (value) => {
+						this.plugin.settings.dupAutoScan = value;
+						await this.plugin.saveSettings();
+					});
+			});
+
+		new Setting(body)
 			.setName("文件树显示重组徽章")
 			.setDesc(
 				"开启后，左侧「变动文件」树中涉及已确认合并 / 拆分 / 重组的文档旁会显示对应徽章（🔀 合并 / ✂️ 拆分 / 🧩 重组）。",
@@ -2222,8 +2243,17 @@ export class VaultChangelogSettingTab extends PluginSettingTab {
 			.setName("扫描库中的属性")
 			.setDesc("列出全库 frontmatter 里实际出现的属性（按出现篇数降序），勾选即加入。")
 			.addButton((b) =>
-				b.setButtonText("扫描").onClick(() => {
-					void this.scanVaultPropNames().then((c) => drawProps(c));
+				b.setButtonText("扫描").onClick(async () => {
+					const n = new Notice("正在扫描全库属性…", 0);
+					try {
+						const c = await this.scanVaultPropNames();
+						drawProps(c);
+						new Notice(`扫描完成，找到 ${c.length} 个属性`);
+					} catch (e) {
+						new Notice("扫描失败：" + (e instanceof Error ? e.message : String(e)));
+					} finally {
+						n.hide();
+					}
 				}),
 			);
 		const addRow = body.createDiv({ cls: "vc-cw-prop-add" });
@@ -3385,7 +3415,7 @@ export class VaultChangelogSettingTab extends PluginSettingTab {
 
 	private renderOutlineCaptureSection(body: HTMLElement): void {
 		body.createEl("h2", {
-			text: "📅 大纲收录",
+			text: "大纲收录",
 			cls: "vc-set-h2",
 		}).setAttribute("title", "把导入/粘贴进来的大纲自动收进「时间跨文档大纲」。");
 
@@ -4027,6 +4057,15 @@ export class VaultChangelogSettingTab extends PluginSettingTab {
 			cls: "vc-set-h2",
 		}).setAttribute("title", "定时推送与标题字体。");
 
+		new Setting(body)
+			.setName("启动时打开首页")
+			.setDesc("默认关。开启后布局就绪时在新标签打开「首页」，让你一进来就看到今日行动；已有首页标签则不重复打开。")
+			.addToggle((t) =>
+				t.setValue(this.plugin.settings.homeOpenOnStartup === true).onChange(async (v) => {
+					this.plugin.settings.homeOpenOnStartup = v;
+					await this.plugin.saveSettings();
+				}),
+			);
 		new Setting(body)
 			.setName("定时周报推送")
 			.setDesc("开启后，每隔约 7 天启动插件时推送一条近期变动摘要通知。")

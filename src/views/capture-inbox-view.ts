@@ -12,7 +12,7 @@
  * （organize 标准管道：绝不覆盖 + 整批可撤销 + 写审计日志）。
  */
 
-import { ItemView, WorkspaceLeaf, Notice, TFile, debounce } from "obsidian";
+import { ItemView, WorkspaceLeaf, Notice, TFile, debounce, setIcon } from "obsidian";
 import type VaultChangelog from "../main";
 import { isHeadCollapsed, setHeadCollapsed } from "../ui/head-collapse";
 import {
@@ -465,7 +465,7 @@ export class CaptureInboxView extends ItemView {
 		el.setAttribute("aria-label", `${short}，打开分流规则`);
 		el.title = full;
 		const icon = el.createSpan({ cls: "vc-capture-hint-icon" });
-		icon.textContent = "!";
+		setIcon(icon, "alert-triangle");
 		el.createSpan({ cls: "vc-capture-hint-text", text: short });
 		el.createSpan({ cls: "vc-capture-hint-act", text: act });
 
@@ -493,15 +493,20 @@ export class CaptureInboxView extends ItemView {
 
 		// ── 第 1 行：标题 + 新建 ──
 		const row1 = bar.createDiv({ cls: "vc-capture-bar-row" });
-		const foldBtn = row1.createEl("button", { cls: "vc-capture-bar-toggle", text: collapsed ? "▸" : "▾" });
+		const foldBtn = row1.createEl("button", { cls: "vc-capture-bar-toggle" });
 		foldBtn.type = "button";
 		foldBtn.title = collapsed ? "展开头部" : "折叠头部";
+		foldBtn.setAttribute("aria-label", collapsed ? "展开头部" : "折叠头部");
+		const foldIco = foldBtn.createSpan({ cls: "vc-capture-bar-ico" });
+		setIcon(foldIco, collapsed ? "chevron-right" : "chevron-down");
 		foldBtn.addEventListener("click", () => {
 			const next = !isHeadCollapsed(this.plugin, "captureInbox");
 			setHeadCollapsed(this.plugin, "captureInbox", next);
 			bar.toggleClass("is-head-collapsed", next);
-			foldBtn.textContent = next ? "▸" : "▾";
-			foldBtn.title = next ? "展开头部" : "折叠头部";
+			setIcon(foldIco, next ? "chevron-right" : "chevron-down");
+			const label = next ? "展开头部" : "折叠头部";
+			foldBtn.title = label;
+			foldBtn.setAttribute("aria-label", label);
 		});
 		const titleWrap = row1.createDiv({ cls: "vc-capture-title-wrap" });
 		titleWrap.createDiv({

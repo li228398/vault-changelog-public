@@ -1,3 +1,4 @@
+import { setEmojiIcon } from "./emoji-icon-map";
 import type { FileChange } from "../models";
 import { fmtCount } from "./components";
 import { classifyChange } from "./classify";
@@ -620,7 +621,7 @@ export function buildWeeklyDigest(opts: WeeklyDigestOpts): HTMLElement {
 	wrap.className = "vc-digest";
 	for (const l of buildWeeklyDigestModel(opts)) {
 		const el = wrap.createDiv({ cls: "vc-digest-line" });
-		el.createSpan({ cls: "vc-digest-ico", text: l.icon });
+		el.createSpan({ cls: "vc-digest-ico" }); setEmojiIcon(el.lastElementChild as HTMLElement, l.icon);
 		el.createSpan({ cls: "vc-digest-txt", text: l.text });
 		// 徽章挂在带文件路径的行（如「重头戏」）上，与旧实现一致
 		for (const p of l.paths ?? []) prependBadge(el, p, opts.pathEvents);

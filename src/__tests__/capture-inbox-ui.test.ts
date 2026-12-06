@@ -45,11 +45,12 @@ describe("收件箱 · 待分流（TAB 主视图）契约", () => {
 		// 2026-10-28 S0：100px 裸值已收口到令牌 --vc-bottom-safe，统一区块在文件末尾
 		expect(css).toContain("--vc-bottom-safe: calc(100px + env(safe-area-inset-bottom, 0px))");
 		expect(/padding-bottom:\s*var\(--vc-bottom-safe\)/.test(css)).toBe(true);
-		// 统一区块的选择器列表里必须点名收件箱，并跟在 var(--vc-bottom-safe) 之前
-		expect(/\.vc-capture-view[\s\S]{0,600}?padding-bottom:\s*var\(--vc-bottom-safe\)/.test(css)).toBe(
-			true,
-			"收件箱应被统一底部避让区块覆盖",
-		);
+		// X-01（261202）：收件箱走 registry 通用骨架，由 .vc-owned-view > .view-content 统一覆盖
+		expect(
+			/body\.is-mobile \.vc-owned-view > \.view-content\s*\{[^}]*padding-bottom:\s*var\(--vc-bottom-safe\)/.test(
+				css,
+			),
+		).toBe(true, "收件箱应被通用骨架统一覆盖");
 		expect(mobileCss).not.toBe("");
 	});
 
@@ -90,3 +91,22 @@ function walkTs(dir: string): string[] {
 	}
 	return out;
 }
+
+describe("2026-11-27 收件箱视觉优化：CTA 描边 / 分组卡 / 标题元信息分行", () => {
+	const CSS = fs.readFileSync(CSS_PATH, "utf8").replace(/\r\n/g, "\n");
+
+	it("CTA 改为描边幽灵，不再整屏紫块（hover 才填充）", () => {
+		expect(CSS).toMatch(/\.vc-capture-btn\.vc-capture-cta \{[^}]*background: transparent/);
+		expect(CSS).toMatch(/\.vc-capture-btn\.vc-capture-cta:hover[^}]*background: var\(--interactive-accent\)/);
+	});
+
+	it("分组是卡片容器：有背景 / 圆角 / 内边距", () => {
+		expect(CSS).toMatch(/\.vc-capture-group \{[^}]*background: var\(--background-secondary\)/);
+		expect(CSS).toMatch(/\.vc-capture-group \{[^}]*border-radius:/);
+	});
+
+	it("标题加粗、元信息降调，且 main 内纵向分行", () => {
+		expect(CSS).toMatch(/\.vc-capture-name \{[^}]*font-weight: 600/);
+		expect(CSS).toMatch(/\.vc-capture-main \{[^}]*flex-direction: column/);
+	});
+});

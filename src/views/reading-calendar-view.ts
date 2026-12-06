@@ -718,16 +718,20 @@ export class ReadingCalendarView extends ItemView {
 		right.style.setProperty("flex-wrap", "nowrap", "important");
 		right.style.setProperty("justify-content", "flex-end");
 
+		// T5 S1 可见性：口径从 title 提到按钮上——手机上没有 hover，
+		// 只看「在读 ⇄」无法知道这是全库还是当天。label 带范围，tip 保留完整解释。
 		const filterDefs: { key: Filter; label: string; tip: string }[] = [
-			{ key: "all", label: "全部", tip: "选中当天（按当前锚点归集）的记录" },
-			{ key: "reading", label: "在读", tip: "全库处于「在读」的笔记（不按天切分，按年/月/日分组）" },
-			{ key: "done", label: "已完成", tip: "全库已读完的笔记（不按天切分，按年/月/日分组）" },
-			{ key: "overdue", label: "逾期", tip: "全库所有未还清的逾期笔记（跨月总账，不随浏览月份变化）" },
+			{ key: "all", label: "全部 · 当天", tip: "选中当天（按当前锚点归集）的记录" },
+			{ key: "reading", label: "在读 · 全库", tip: "全库处于「在读」的笔记（不按天切分，按年/月/日分组）" },
+			{ key: "done", label: "已完成 · 全库", tip: "全库已读完的笔记（不按天切分，按年/月/日分组）" },
+			{ key: "overdue", label: "逾期 · 全库", tip: "全库所有未还清的逾期笔记（跨月总账，不随浏览月份变化）" },
 		];
 		const curIdx = Math.max(0, filterDefs.findIndex((o) => o.key === this.filter));
 		const curFilter = filterDefs[curIdx];
 		const nextFilter = filterDefs[(curIdx + 1) % filterDefs.length];
-		const cycle = right.createEl("button", { cls: "vc-rc-chip", text: `${curFilter.label} ⇄` });
+		const cycle = right.createEl("button", { cls: "vc-rc-chip" });
+		cycle.createSpan({ cls: "vc-rc-chip-label", text: curFilter.label });
+		setIcon(cycle.createSpan({ cls: "vc-rc-chip-ico" }), "arrow-left-right");
 		cycle.setAttribute(
 			"title",
 			`筛选：${curFilter.label} —— ${curFilter.tip}\n点击切换到「${nextFilter.label}」`,
@@ -760,10 +764,11 @@ export class ReadingCalendarView extends ItemView {
 			b.style.setProperty("display", "inline-flex");
 			b.style.setProperty("align-items", "center");
 			b.style.setProperty("justify-content", "center");
-			b.style.setProperty("min-width", "32px");
-			b.style.setProperty("height", "26px");
-			b.style.setProperty("padding", "0 8px");
-			b.style.setProperty("font-size", "12px", "important");
+			b.style.setProperty("min-width", "44px");
+			b.style.setProperty("height", "44px");
+			b.style.setProperty("padding", "0 10px");
+			// C1 移动端：去掉 font-size 的 !important，让 640px 媒体查询可放大到 13px
+			b.style.setProperty("font-size", "13px");
 			b.style.setProperty("font-weight", "600", "important");
 			b.style.setProperty("line-height", "1", "important");
 			b.style.setProperty("border-radius", "var(--radius-s)", "important");
@@ -1123,7 +1128,8 @@ export class ReadingCalendarView extends ItemView {
 		// 当天这批「全部读完」→ 左上角打勾。原先只靠灰色填充，看不出"读完了"；
 		// 完成度在单本场景下几乎只有 0/100 两档，打勾是最直白的表达。
 		if (readingTotal > 0 && doneItems.length === readingTotal) {
-			const mark = cell.createSpan({ cls: "vc-rc-done-mark", text: "✓" });
+			const mark = cell.createSpan({ cls: "vc-rc-done-mark" });
+			setIcon(mark, "check");
 			mark.style.setProperty("position", "absolute", "important");
 			mark.style.setProperty("top", "3px", "important");
 			mark.style.setProperty("left", "4px", "important");

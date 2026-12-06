@@ -504,3 +504,36 @@ describe("VC-12 组头字数与折叠状态持久化", () => {
 		expect(v.rootEl.querySelector('[data-nav-key="folder:A/B"]')).toBeNull();
 	});
 });
+
+describe("卡片工作台打磨 · 卡片盒 catch / 最近编辑范围 / 图标彩色（2026-11-27）", () => {
+	const fs = require("fs");
+	const path = require("path");
+	const viewSrc = fs.readFileSync(
+		path.resolve(__dirname, "../views/card-workspace-view.ts"), "utf8",
+	).replace(/\r\n/g, "\n");
+	const cssSrc = fs.readFileSync(
+		path.resolve(__dirname, "../styles.css"), "utf8",
+	).replace(/\r\n/g, "\n");
+
+	it("卡片盒 5 处异步入口全部走 runBoxAction 包装，不再裸 void", () => {
+		expect(viewSrc).toContain("private runBoxAction(action: () => Promise<void>, what: string): void");
+		expect(viewSrc).toContain("void action().catch(");
+		for (const name of ["saveCurrentAsBox", "updateBoxFromCurrent", "renameBox", "boxRestoreRemoved", "deleteBox"]) {
+			expect(viewSrc).toContain(`this.runBoxAction(() => this.${name}(`);
+		}
+		expect(viewSrc).not.toContain("void this.saveCurrentAsBox()");
+	});
+
+	it("最近编辑分区头与 sourceLabel 都显示天数，且从 USAGE_RECENT_DAYS 派生", () => {
+		expect(viewSrc).toContain("USAGE_RECENT_DAYS");
+		expect(viewSrc).toContain("最近编辑 · 近 ${USAGE_RECENT_DAYS} 天");
+		expect(viewSrc).toContain("最近 ${USAGE_RECENT_DAYS} 天没有编辑");
+	});
+
+	it("图标彩色走既有语义令牌，不引外部 hex；选中态不加色", () => {
+		expect(cssSrc).toContain(".vc-cw-nav-row.is-section:not(.is-active) > .vc-cw-nav-ico");
+		for (const token of ["--vc-amber", "--vc-clay-text", "--vc-moss-text", "--vc-sediment-text", "--interactive-accent"]) {
+			expect(cssSrc).toContain(`var(${token})`);
+		}
+	});
+});

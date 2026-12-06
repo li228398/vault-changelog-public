@@ -77,15 +77,19 @@ describe("文档划线视图 · 渲染契约", () => {
 		expect(chips[2]).toMatch(/\d{4}-\d{2}-\d{2}/);
 	});
 
-	it("操作行收敛为「⋯」，跳转 / 复制 / 移除 进菜单（BX-19）", async () => {
+	it("行尾直给「定位 / 移除」+「⋯」，复制等留在菜单（2026-12-05 按 R4 定稿档）", async () => {
 		const v = makeView("正文 <u>重点</u>");
 		await v.renderBody(v.contentEl, FILE);
-		// 短划线没有「展开全文」，所以只剩 1 颗「⋯」
+		// 短划线没有「展开全文」：定位 / 移除 / ⋯ 共 3 颗
 		const acts = Array.from(v.contentEl.querySelectorAll(".vc-ul-act")) as HTMLElement[];
-		expect(acts.length).toBe(1);
-		expect(acts[0].classList.contains("vc-ul-more")).toBe(true);
+		expect(acts.length).toBe(3);
+		expect(acts[0].classList.contains("vc-ul-jump")).toBe(true);
+		expect(acts[0].getAttribute("aria-label")).toContain("跳转到第 1 行");
+		expect(acts[1].classList.contains("vc-ul-del")).toBe(true);
+		expect(acts[1].getAttribute("aria-label")).toContain("移除这处划线");
+		expect(acts[2].classList.contains("vc-ul-more")).toBe(true);
 
-		acts[0].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+		acts[2].dispatchEvent(new MouseEvent("click", { bubbles: true }));
 		const titles = (((Menu as any).__last?.items ?? []) as Array<{ title: string }>)
 			.map((i) => i.title)
 			.filter((t) => t !== "---");
@@ -111,6 +115,25 @@ describe("文档划线视图 · 渲染契约", () => {
 		// 点正文展开时，按钮文案也要跟上（否则两处状态打架）
 		txt.click();
 		expect(exp.textContent).toBe("展开（80 字）");
+	});
+
+	it("2026-11-27：逐行展开态在重渲染后保留（不再点开又收起）", async () => {
+		const long = "重渲染保留测试".repeat(12);
+		const v = makeView(`正文 <u>${long}</u>`);
+		await v.renderBody(v.contentEl, FILE);
+		const exp = v.contentEl.querySelector(".vc-ul-expand") as HTMLElement;
+		exp.click();
+		expect((v.contentEl.querySelector(".vc-ul-text") as HTMLElement).classList.contains("vc-expanded")).toBe(true);
+		// 模拟 300ms 内 editor-change 触发的 renderRows() 重建
+		(v as any).renderRows();
+		const txt2 = v.contentEl.querySelector(".vc-ul-text") as HTMLElement;
+		expect(txt2.classList.contains("vc-expanded")).toBe(true);
+		expect((v.contentEl.querySelector(".vc-ul-expand") as HTMLElement).textContent).toBe("收起");
+		// 全部收起后，重渲染也不该从 Set 回显为展开
+		(v as any).allExpanded = false;
+		(v as any).expandedKeys.clear();
+		(v as any).renderRows();
+		expect((v.contentEl.querySelector(".vc-ul-text") as HTMLElement).classList.contains("vc-expanded")).toBe(false);
 	});
 
 	it("短划线不给「展开」（避免噪音）", async () => {
@@ -171,30 +194,29 @@ describe("文档划线视图 · 渲染契约", () => {
 	});
 
 	// 用户反馈：列表缺「一次全展开」（长列表逐条点「展开全文」太累）
-	it("全局展开 / 收起：一键展开列表里所有标记正文，再点一次全部收起", async () => {
+	it("全局展开 / 收起：两颗图标各管一件事（展开 → 全展开，收起 → 全收起）", async () => {
 		const v = makeView("正文 <u>重点内容</u>\n又一处 <u>次要内容</u>");
 		const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 		v.render();
 		await flush();
 
 		const rows = () => Array.from(v.contentEl.querySelectorAll<HTMLElement>(".vc-ul-text"));
-		const btn = () => v.contentEl.querySelector<HTMLButtonElement>(".vc-ul-expandall");
+		const expBtn = () => v.contentEl.querySelector<HTMLButtonElement>(".vc-ul-expandall");
+		const colBtn = () => v.contentEl.querySelector<HTMLButtonElement>(".vc-ul-collapseall");
 		expect(rows().length).toBe(2);
 		expect(rows().every((t) => !t.classList.contains("vc-expanded"))).toBe(true);
-		expect(btn()?.textContent).toBe("全部展开");
-		expect(btn()?.getAttribute("aria-pressed")).toBe("false");
+		// 纯图标钮：没有文字，全靠 aria-label / title 说清对象（是"标记正文"，不是"头部卡片"）
+		expect(expBtn()?.getAttribute("aria-label")).toContain("全部展开");
+		expect(colBtn()?.getAttribute("aria-label")).toContain("全部收起");
+		expect(expBtn()?.getAttribute("title")).toContain("标记正文");
 
-		btn()!.click(); // 点击内部走 render()：头同步重建、列表异步重画
+		expBtn()!.click(); // 点击内部走 render()：头同步重建、列表异步重画
 		await flush();
 		expect(rows().every((t) => t.classList.contains("vc-expanded"))).toBe(true);
-		// 按钮文案与 aria-pressed 必须回显当前态，否则用户不知道再点会变成什么
-		expect(btn()?.textContent).toBe("全部收起");
-		expect(btn()?.getAttribute("aria-pressed")).toBe("true");
 
-		btn()!.click();
+		colBtn()!.click();
 		await flush();
 		expect(rows().every((t) => !t.classList.contains("vc-expanded"))).toBe(true);
-		expect(btn()?.textContent).toBe("全部展开");
 	});
 });
 

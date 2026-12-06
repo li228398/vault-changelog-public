@@ -1,3 +1,4 @@
+import { setEmojiIcon } from "./emoji-icon-map";
 // 旬报模态页：以上/中/下旬为单位，用本地变动记录生成一份「变动小结」。
 // 复用 daily-report.ts 的 buildPeriodReport（同构 DailyReport），渲染/复制/存笔记与日报一致。
 
@@ -204,7 +205,7 @@ export class PeriodReportModal extends ModalShell {
 				cls: "vc-report-sec" + (s.tone && s.tone !== "normal" ? ` is-${s.tone}` : ""),
 			});
 			const h = sec.createDiv({ cls: "vc-report-sec-head" });
-			h.createSpan({ cls: "vc-report-sec-ico", text: s.icon });
+			h.createSpan({ cls: "vc-report-sec-ico" }); setEmojiIcon(h.lastElementChild as HTMLElement, s.icon);
 			h.createSpan({ cls: "vc-report-sec-title", text: s.title });
 			const ul = sec.createEl("ul", { cls: "vc-report-list" });
 			for (const line of s.lines) ul.createEl("li", { text: line });

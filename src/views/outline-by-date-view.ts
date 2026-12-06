@@ -32,6 +32,8 @@ import { fmtCount } from "../ui/components";
 import { buildViewHeader } from "../ui/view-header";
 import type { MoreMenuItem } from "../ui/more-menu";
 import { swallow } from '../core/swallow'
+import { iconBtn, ICON_EXPAND_ALL, ICON_COLLAPSE_ALL } from "../ui/icon-button";
+import { ModalShell } from "../ui/modal-shell";
 
 export const OUTLINE_BY_DATE_VIEW_TYPE = "vault-changelog-outline-by-date";
 
@@ -117,12 +119,6 @@ export class OutlineByDateView extends ItemView {
 	/** 时间轴口径（2026-10-23）：收录时刻 / 真实写作日（只读，快照证据）。 */
 	private timelineBasis: "recorded" | "written" = "recorded";
 	/**
-	 * 日期口径（2026-10-23）：
-	 *  - created（默认）= **大纲自己的创建时间**（导入文件取文件创建时间，文档内新写的取写下的那天）；
-	 *  - import = **文件进库那天** —— 回答"我今天导入了什么"（老文章按创建时间会落在它自己那年，这里能看到）。
-	 */
-	private dateBasis: "created" | "import" = "created";
-	/**
 	 * 章节字数缓存（2026-10-22）：`path → {mtime, sections, lines}`。
 	 * 字数不写盘（写盘会跟着正文变动而失真、还会涨体积），只在本视图内存里按 mtime 缓存；
 	 * 一个文件一次 cachedRead + 一次线性扫描，当天通常只涉及几个文件。
@@ -148,8 +144,6 @@ export class OutlineByDateView extends ItemView {
 				?.outlineTimelineBasis === "written"
 				? "written"
 				: "recorded";
-		// 导入日口径已退役（2026-10-23 用户反馈一直有 bug）：一律按条目日期（= 大纲实际写入日）
-		this.dateBasis = "created";
 	}
 
 	getViewType(): string {
@@ -218,15 +212,40 @@ export class OutlineByDateView extends ItemView {
 		}
 		if (this.closed) return;
 
+		// 261201：按文档 / 时间轴模式每次都重建滚动容器；先记滚动位置，画完再还回去，
+		// 否则反复重绘会闪烁并弹回顶部。
+		const prevScroll = content.scrollTop;
+		const prevInner = content.querySelector<HTMLElement>(".vc-obd-scroll")?.scrollTop ?? 0;
 		content.empty();
 		this.renderSeq += 1; // 新一轮渲染：之前挂起的异步补字数立刻作废
-		const root = content.createDiv();
-		lay(root, { display: "flex", flexDirection: "column", height: "100%" });
+		const root = content.createDiv({ cls: "vc-obd-root" });
+		// 2026-12-03 修「列表离底部很远就截断」：只用 height:100% 时，高度取决于 .view-content
+		// 的 content box（移动端还叠了底部安全区 padding），列表容器 flex:1 就提前收口。
+		// 改成同时给 flex:1 + min-height:0 —— 让这一层去填满父级剩余高度，再由内层滚动区自己滚。
+		lay(root, {
+			display: "flex",
+			flexDirection: "column",
+			flex: "1 1 auto",
+			minHeight: "0",
+			height: "100%",
+		});
 
-		this.renderHeader(root, dayEvents);
-		if (!this.calCollapsed) this.renderCalendar(root, countByDate);
+		// 2026-12-05（V5c）：头部 / 范围 / 日历 / 形态切换收进一张顶卡。
+		// 原来四块各自裸铺在主题底色上，看起来像「一行字 + 一排按钮」的工具条；
+		// 合成一张白卡后才有卡片式视图的层级（用户对照参考图提的）。
+		const topcard = root.createDiv({ cls: "vc-obd-topcard" });
+		this.renderHeader(topcard, dayEvents);
+		if (!this.calCollapsed) this.renderCalendar(topcard, countByDate);
+		this.renderModeSwitch(topcard, dayEvents);
 		if (this.docScope === "current") this.renderDocByDate(root, dayEvents, currentPath ?? "");
-		else this.renderTree(root, dayEvents);
+		else await this.renderTree(root, dayEvents);
+
+		// 滚动位置复位要等新 DOM 建完；优先恢复内部滚动容器（按文档模式）
+		if (prevInner > 0) {
+			const inner = content.querySelector<HTMLElement>(".vc-obd-scroll");
+			if (inner) inner.scrollTop = prevInner;
+		}
+		if (prevScroll > 0) content.scrollTop = prevScroll;
 	}
 
 	/** 一条条目在**当前口径**下的日期：创建日（默认）或导入日（没有导入日的条目回落创建日）。 */
@@ -270,6 +289,15 @@ export class OutlineByDateView extends ItemView {
 			? `本文档 · 共 ${dayEvents.length} 条 · `
 			: `${this.selected.slice(5)} · ${fileCount} 篇 · 共 ${dayEvents.length} 条 · `;
 
+			// 空日不要显示「0 篇 · 共 0 条 · … 字」——三个零比一句话还长，还留着没算完的省略号。
+			const summaryText = !dayEvents.length
+				? this.docScope === "current"
+					? "本文档 · 暂无条目"
+					: `${this.selected.slice(5)} · 暂无条目`
+				: this.docScope === "current"
+					? headPrefix.replace(/ · $/, "")
+					: `${headPrefix}… 字`;
+
 		buildViewHeader(root, {
 			// 迁移期叠加旧类名：测试与既有 CSS 都还认 .vc-obd-head / .vc-obd-sum / .vc-obd-btn
 			cls: "vc-obd-head",
@@ -279,7 +307,7 @@ export class OutlineByDateView extends ItemView {
 			moreCls: "vc-obd-more",
 			summary: {
 				// 字数先占位，等下面的 section 扫描补上（要读当天涉及的文件正文，不能阻塞首屏）
-				text: this.docScope === "current" ? headPrefix.replace(/ · $/, "") : `${headPrefix}… 字`,
+				text: summaryText,
 				// 口径写进 title：正文必须单行，否则窄栏会把头部又撑成两行
 				title: this.docScope === "current"
 					? `当前文档的全部大纲条目，按写入日分组；共 ${dayEvents.length} 条。`
@@ -320,7 +348,7 @@ export class OutlineByDateView extends ItemView {
 
 			],
 			more: this.headerMoreItems(dayEvents),
-			moreTitle: "更多：新建条目、收录、视图形态、全部收起、补录条目、清理与重排",
+			moreTitle: "更多：新建条目、收录、视图形态、补录条目、清理与重排",
 			});
 
 			// VC-23（2026-11-12）：把「只看当前文档」从 ⋯ 放出来，落到头部第二行的分段控件。
@@ -338,6 +366,24 @@ export class OutlineByDateView extends ItemView {
 			};
 			addScope("全库", "all", "按选中日期显示全部文档里新增的大纲条目");
 			addScope("本文档", "current", "只看当前文档的大纲条目，按日期分组");
+
+			// 2026-12-02 任务③：「全部展开 / 收起当天分组」原来藏在 ⋯ 里（要开两层菜单），
+			// 移出来做成两颗纯图标放在本行右端 —— 不占头部第一行的宽度（BX-27 只锁第一行）。
+			// 只在真有多篇文件分组的日子才出现：单篇日子的"分组"只有 1 个，点了等于让整棵树消失。
+			const foldKeys = [...new Set(dayEvents.map((e) => e.paths[0] ?? "(未指定文件)"))];
+			if (foldKeys.length > 1) {
+				const acts = scopeRow.createDiv({ cls: "vc-obd-scope-act" });
+				iconBtn(acts, ICON_EXPAND_ALL, "全部展开 · 当天文件分组", "vc-obd-expand-all", () => {
+					this.collapsedFiles.clear();
+					this.persistCollapsed();
+					void this.render();
+				});
+				iconBtn(acts, ICON_COLLAPSE_ALL, "全部收起 · 当天文件分组", "vc-obd-collapse-all", () => {
+					for (const f of foldKeys) this.collapsedFiles.add(f);
+					this.persistCollapsed();
+					void this.render();
+				});
+			}
 			}
 
 	/**
@@ -369,22 +415,8 @@ export class OutlineByDateView extends ItemView {
 			onClick: () => void this.plugin.outlineCapture?.captureImportedOn(this.selected),
 		});
 
-		// 全局折叠：只在真有多个分组时才给入口（只有 1 个文件的日子，点它等于让整棵树消失）
-		const fileKeys = [...new Set(dayEvents.map((e) => e.paths[0] ?? "(未指定文件)"))];
-		if (fileKeys.length > 1) {
-			const collapsed = this.collapsedFiles.size > 0;
-			out.push({
-				label: collapsed ? "全部展开当天分组" : "全部收起当天分组",
-				icon: collapsed ? "chevrons-down" : "chevrons-up",
-				group: "fold",
-				onClick: () => {
-					if (this.collapsedFiles.size > 0) this.collapsedFiles.clear();
-					else for (const f of fileKeys) this.collapsedFiles.add(f);
-					this.persistCollapsed();
-					void this.render();
-				},
-			});
-		}
+		// 全局折叠：2026-12-02 任务③ 已从 ⋯ 移到头部第二行（纯图标两颗），
+		// 这里不再重复放一份 —— 同一动作两个入口，用户只会更迷惑。
 
 		out.push(
 			{
@@ -497,7 +529,7 @@ export class OutlineByDateView extends ItemView {
 	private renderDocByDate(root: HTMLElement, events: ChangelogEvent[], path: string): void {
 		const sec = root.createDiv();
 		lay(sec, { flex: "1", display: "flex", flexDirection: "column", minHeight: "0", padding: "4px 10px 10px" });
-		const scroll = sec.createDiv();
+		const scroll = sec.createDiv({ cls: "vc-obd-scroll" });
 		lay(scroll, { flex: "1", overflowY: "auto", minHeight: "0", marginTop: "4px" });
 		if (!path) {
 			scroll.createDiv({ cls: "vc-obd-empty", text: "请先打开一篇 Markdown 笔记，再切到「只看当前文档」。" });
@@ -510,7 +542,7 @@ export class OutlineByDateView extends ItemView {
 		for (const g of groupByDateDesc(events, (e) => this.dateOf(e))) {
 			const head = scroll.createDiv({ cls: "vc-obd-group-head vc-obd-date-head" });
 			lay(head, { display: "flex", alignItems: "center", gap: "6px", padding: "4px 2px" });
-			head.createSpan({ text: `📅 ${g.date}`, cls: "vc-obd-date-label" });
+			head.createSpan({ text: `${g.date}`, cls: "vc-obd-date-label" });
 			head.createSpan({ text: `${g.items.length} 篇`, cls: "vc-obd-group-meta" });
 			for (const e of g.items) {
 				const row = scroll.createDiv({ cls: "vc-obd-entry vc-obd-doc-entry" });
@@ -538,6 +570,38 @@ export class OutlineByDateView extends ItemView {
 	}
 
 	/** 视图形态切换（2026-10-23 收进「⋯」）。 */
+	/**
+	 * 「按文件 / 按时间」一级切换（2026-12-03 视图重构）。
+	 *
+	 * 用户要的两个看法：按来源文件 = 看「今天哪些文件有增量大纲」，
+	 * 按时间轴 = 看「今天哪些时刻进来了大纲」。同一批数据、两个切面，
+	 * 所以切换必须摆在正文里（原来只能从 ⋯ 菜单换，等于没有）。
+	 */
+	private renderModeSwitch(root: HTMLElement, dayEvents: ChangelogEvent[]): void {
+		if (this.docScope === "current") return; // 本文档模式自带按日期分组，不掺和
+		const bar = root.createDiv({ cls: "vc-obd-mode" });
+		const seg = bar.createDiv({ cls: "vc-obd-seg" });
+		const modes = [
+			{ k: "file" as const, icon: "files", label: "按文件" },
+			{ k: "timeline" as const, icon: "clock", label: "按时间" },
+		];
+		for (const m of modes) {
+			const btn = seg.createEl("button", { cls: "vc-obd-seg-btn" });
+			const on = this.groupMode === m.k;
+			btn.toggleClass("is-active", on);
+			btn.setAttribute("aria-pressed", on ? "true" : "false");
+			const ico = btn.createSpan({ cls: "vc-obd-seg-ico" });
+			setIcon(ico, m.icon);
+			btn.createSpan({ text: m.label });
+			btn.addEventListener("click", () => this.setGroupMode(m.k));
+		}
+		const files = new Set(dayEvents.map((e) => e.paths?.[0] ?? ""));
+		bar.createSpan({
+			cls: "vc-obd-mode-count",
+			text: `当日 ${dayEvents.length} 条 · ${files.size} 文件`,
+		});
+	}
+
 	private setGroupMode(mode: "file" | "timeline"): void {
 		if (this.groupMode === mode) return;
 		this.groupMode = mode;
@@ -557,11 +621,11 @@ export class OutlineByDateView extends ItemView {
 
 	private renderCalendar(root: HTMLElement, countByDate: Map<string, number>): void {
 		const th = this.heatThresholds();
-		const wrap = root.createDiv();
+		const wrap = root.createDiv({ cls: "vc-obd-cal-card" });
 		lay(wrap, { padding: "6px 10px 2px" });
 
 		// 月导航
-		const nav = wrap.createDiv();
+		const nav = wrap.createDiv({ cls: "vc-obd-cal-nav" });
 		lay(nav, { display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "4px" });
 		const prev = nav.createEl("button", { text: "‹", cls: "vc-tool-btn" });
 		const label = nav.createSpan({ text: `${this.year} 年 ${this.month} 月` });
@@ -571,7 +635,7 @@ export class OutlineByDateView extends ItemView {
 		next.addEventListener("click", () => this.shiftMonth(1));
 
 		// 星期表头
-		const head = wrap.createDiv();
+		const head = wrap.createDiv({ cls: "vc-obd-cal-head" });
 		lay(head, { display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: "2px" });
 		for (const w of WEEKDAYS) {
 			const c = head.createDiv({ text: w });
@@ -582,7 +646,7 @@ export class OutlineByDateView extends ItemView {
 		}
 
 		// 日期格
-		const grid = wrap.createDiv();
+		const grid = wrap.createDiv({ cls: "vc-obd-cal-grid" });
 		lay(grid, { display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: "2px" });
 		const first = new Date(this.year, this.month - 1, 1);
 		const lead = first.getDay(); // 周日为 0
@@ -591,23 +655,24 @@ export class OutlineByDateView extends ItemView {
 		const todayKeyStr = dateKey(new Date());
 		for (let d = 1; d <= days; d++) {
 			const key = `${this.year}-${pad2(this.month)}-${pad2(d)}`;
-			const cell = grid.createDiv();
+			const cell = grid.createDiv({ cls: "vc-obd-cal-cell" });
 			lay(cell, {
-				position: "relative", textAlign: "center", fontSize: "11px", cursor: "pointer",
-				padding: "5px 0", borderRadius: "6px", color: "var(--text-normal)",
+				position: "relative", textAlign: "center", fontSize: "12px", cursor: "pointer",
+				padding: "6px 0", borderRadius: "7px", color: "var(--text-normal)",
 			});
-			// 底色 = 当天的真实大纲条目数（0 = 不染色；按 heatThresholds 分 5 档）。仅真实条目才显色。
+			// 2026-12-03 视觉重做：不再把整格染成色块（用户："日历看起来有些丑"）。
+			// 改成「日期数字 + 下面的小圆点」：圆点深浅表示当天条目量，日期本身保持干净；
+			// 选中日 = 实心圆角底（白字），今天 = 描边环。两种状态一眼能分开，也不会和热力混淆。
 			const n = countByDate.get(key) ?? 0;
 			const tier = heatTier(n, th);
-			if (tier > 0) vis(cell, { background: HEAT_TINT[tier - 1] });
-			if (key === todayKeyStr) vis(cell, { color: "var(--vc-moss)", fontWeight: "700" });
-			if (key === this.selected) {
-				vis(cell, {
-					outline: "1.5px solid var(--vc-moss)",
-					background: "color-mix(in srgb, var(--vc-moss) 22%, transparent)",
-				});
-			}
-			cell.textContent = String(d);
+			// 2026-12-03 用户回退：小圆点在手机上太细看不出来（"不知道对应日期是否有"）。
+			// 改成热力格底 —— 但不用原来那种绿块，用 moss 的低透明度叠加，深浅仍然好分辨。
+			if (tier > 0) cell.setAttribute("data-heat", String(tier));
+			cell.createSpan({ cls: "vc-obd-cal-num", text: String(d) });
+			cell.toggleClass("is-today", key === todayKeyStr);
+			cell.toggleClass("is-selected", key === this.selected);
+			cell.setAttribute("aria-selected", key === this.selected ? "true" : "false");
+			cell.setAttribute("role", "gridcell");
 			cell.title =
 				n > 0
 					? `${key} · ${n} 条大纲条目（色阶 ${tier}/${HEAT_TINT.length}：${heatRange(tier, th)} 条档）`
@@ -621,17 +686,16 @@ export class OutlineByDateView extends ItemView {
 		// 4 档色块把「越多越深」的映射直接摆出来（用户 2026-10-15：要的是真热力图，不是装饰性渐变）。
 		// 2026-10-22：图例不再写「1 2 3 4」这种计数（一天动辄 20+ 条，看着像"只到 4 就封顶"）。
 		// 改成「少 → 多」五级色带，具体区间放进 tooltip —— 窄侧栏里一行放得下，也不误导量级。
+		// 图例跟格子同构：五个色块由浅到深（用户要能一眼对上"这天到底有没有"）。
 		const legends = wrap.createDiv({ cls: "vc-obd-legend" });
-		legends.createSpan({ text: "当天条目数" });
 		legends.createSpan({ text: "少", cls: "vc-obd-legend-end" });
 		for (let i = 0; i < HEAT_TINT.length; i++) {
-			const tier = i + 1;
 			const sw = legends.createSpan({ cls: "vc-obd-legend-swatch" });
-			vis(sw, { background: HEAT_TINT[i] });
-			sw.title = `${heatRange(tier, th)} 条`;
+			sw.setAttribute("data-heat", String(i + 1));
+			sw.title = `${heatRange(i + 1, th)} 条`;
 		}
 		legends.createSpan({ text: "多", cls: "vc-obd-legend-end" });
-		legends.createSpan({ text: "（无色 = 无条目）", cls: "vc-obd-legend-hint" });
+		legends.createSpan({ text: "无色块 = 无条目", cls: "vc-obd-legend-hint" });
 	}
 
 
@@ -650,30 +714,41 @@ export class OutlineByDateView extends ItemView {
 		void this.render();
 	}
 
-	private renderTree(root: HTMLElement, dayEvents: ChangelogEvent[]): void {
+	private async renderTree(root: HTMLElement, dayEvents: ChangelogEvent[]): Promise<void> {
 		const sec = root.createDiv();
 		lay(sec, { flex: "1", display: "flex", flexDirection: "column", minHeight: "0", padding: "4px 10px 10px" });
 
 		// 概要 / 常用操作 / 「⋯」已统一收进 renderHeader 的单行头部（BX-27）：
 		// 这一层只剩滚动列表，头部不再占两行。
-		const scroll = sec.createDiv();
+		const scroll = sec.createDiv({ cls: "vc-obd-scroll" });
 		lay(scroll, { flex: "1", overflowY: "auto", minHeight: "0", marginTop: "4px" });
 
 		if (!dayEvents.length) {
+			// 2026-12-05（V5b）：空态从「三行裸文字 + 一颗默认按钮」改成一张虚线占位卡。
+			// 原来 hint 里写了 Markdown 的 `**…**`，setText 不解析，屏幕上直接显示星号。
 			const empty = scroll.createDiv({ cls: "vc-obd-empty" });
-			empty.createDiv({ text: "这一天还没有大纲条目。" });
-			const hint = empty.createDiv({ cls: "vc-obd-empty-hint" });
-			hint.setText("**创建于这天**的文档，可以用下面的按钮一键收录其中的标题（老文件请切到它自己的创建日）。");
-			const cap = empty.createEl("button", { text: "＋ 收这天创建的", cls: "vc-tool-btn" });
-			cap.title = "按文件的**创建时间**找这一天的文档（带最初创建时间的导入文件算它自己的那天）";
+			const card = empty.createDiv({ cls: "vc-obd-empty-card" });
+			const ico = card.createSpan({ cls: "vc-obd-empty-ico" });
+			setIcon(ico, "inbox");
+			card.createDiv({ cls: "vc-obd-empty-title", text: "这一天还没有大纲条目。" });
+			card.createDiv({
+				cls: "vc-obd-empty-hint",
+				text: "创建于这一天的文档，可以一键收录其中的标题；老文件请切到它自己的创建日。",
+			});
+			const cap = card.createEl("button", { cls: "vc-obd-empty-btn" });
+			const capIco = cap.createSpan({ cls: "vc-obd-empty-btn-ico" });
+			setIcon(capIco, "plus");
+			cap.createSpan({ text: "收这天创建的" });
+			cap.setAttribute("aria-label", "收录这一天创建的文档里的标题");
+			cap.title = "按文件的创建时间找这一天的文档（带最初创建时间的导入文件算它自己的那天）";
 			cap.addEventListener("click", () => void this.plugin.outlineCapture?.captureImportedOn(this.selected));
 			return;
 		}
 
 		// 时间轴形态：直接交给专用渲染，不走文件分组
 		if (this.groupMode === "timeline") {
-			void this.renderTimeline(scroll, dayEvents);
-			void this.fillSectionWords(dayEvents);
+			await this.renderTimeline(scroll, dayEvents);
+			await this.fillSectionWords(dayEvents);
 			return;
 		}
 
@@ -704,7 +779,11 @@ export class OutlineByDateView extends ItemView {
 			// 两行方案在窄栏确实防挤压，但代价是组头 86.8px —— 一个 28 条的日子，
 			// 光组头就吃掉 170px。改成单行 + ellipsis：窄栏只会截断文件名，不会竖排。
 			// 完整路径在 title 里，需要看全时悬停即可。
-			const name = gHead.createSpan({ text: `📄 ${file}`, cls: "vc-obd-group-name" });
+			// 2026-12-03：去掉 "📄" emoji（线性图标铁律），改 setIcon；卡片化由 CSS 的 .is-card-* 接管。
+			const fic = gHead.createSpan({ cls: "vc-obd-file-ico" });
+			setIcon(fic, "file-text");
+			gHead.addClass("is-card-head");
+			const name = gHead.createSpan({ text: file, cls: "vc-obd-group-name" });
 			name.title = file;
 			vis(name, {
 				// VC-19（2026-11-12）：vis() 带 !important，CSS 压不过内联字号，只能在 JS 里按端分流。
@@ -733,7 +812,7 @@ export class OutlineByDateView extends ItemView {
 				void this.addItemFlow(file);
 			});
 
-			const gBody = scroll.createDiv({ cls: "vc-obd-group-body" });
+			const gBody = scroll.createDiv({ cls: "vc-obd-group-body is-card-body" });
 			if (collapsed) gBody.addClass("is-collapsed");
 			for (const ev of items) this.renderItem(gBody, ev);
 
@@ -755,7 +834,7 @@ export class OutlineByDateView extends ItemView {
 			scroll.createDiv({ cls: "vc-obd-end", text: `共 ${dayEvents.length} 条大纲 · 已到末尾` });
 		}
 
-		void this.fillSectionWords(dayEvents);
+		await this.fillSectionWords(dayEvents);
 	}
 
 	/** 组头右侧元信息：条数 · 字数（折叠时补一句「已折叠」，避免用户以为条目丢了）。 */
@@ -838,14 +917,14 @@ export class OutlineByDateView extends ItemView {
 			rail.createSpan({ cls: "vc-obd-tl-dot" });
 
 			const body = row.createDiv({ cls: "vc-obd-tl-body" });
+			// 2026-11-29 信息层级重排：簇头只报「N 条 · M 个文档」，文件名交给下面的来源分组头
+			// （原来簇头列一遍、每条底下再列一遍＝同一文档名出现两次，用户当场指出）。
 			const files = [...new Set(items.map((e) => e.paths?.[0] ?? "(未指定文件)"))];
+			// 261201：单文件来源不是「分组」，不该占分组的字号和权重
+			if (files.length > 1) row.addClass("is-group");
 			const collapsible = items.length > 3;
 			const head = body.createDiv({ cls: "vc-obd-tl-head" });
-			head.createSpan({ cls: "vc-obd-tl-count", text: `${items.length} 条` });
-			head.createSpan({
-				cls: "vc-obd-tl-files",
-				text: files.map(shortName).join("、"),
-			});
+			head.createSpan({ cls: "vc-obd-tl-count", text: `${items.length} 条 · ${files.length} 个文档` });
 			const list = body.createDiv({ cls: "vc-obd-tl-list" });
 			if (collapsible) {
 				// 一簇 21 条时默认收起：时间轴的作用是"看清什么时候进来了什么"，不是再摊一遍列表
@@ -859,7 +938,24 @@ export class OutlineByDateView extends ItemView {
 					head.title = nowOpen ? "收起这一簇" : "点开这一簇";
 				});
 			}
-			for (const ev of items) this.renderItem(list, ev, true);
+			// 一簇内先按来源文档分组（文件夹层）：组头显示完整文件名（可换行），条目只放内容本身。
+			const byPath = new Map<string, ChangelogEvent[]>();
+			for (const ev of items) {
+				const p = ev.paths?.[0] ?? "(未指定文件)";
+				if (!byPath.has(p)) byPath.set(p, []);
+				byPath.get(p)!.push(ev);
+			}
+			for (const [p, groupItems] of byPath) {
+				const g = list.createDiv({ cls: "vc-obd-tl-src" });
+				// 2026-11-29：文件夹层用底色块 + CSS ::before 的 📁 标识，和「文件=条目」一眼分开。
+				// 图标走伪元素（不是 DOM span）——长名换行时不会掉成孤立一行；名字的 textContent 保持纯文件名。
+				// 2026-12-01：只显示来源文件名（shortName 早有此函数，这里之前误用了完整路径 p，
+				// 长路径换三行、信息挤成一团）；完整路径仍留在 title 悬浮可见。
+				const name = g.createDiv({ cls: "vc-obd-tl-src-name", text: shortName(p) });
+				name.title = p;
+				g.createSpan({ cls: "vc-obd-tl-src-count", text: `${groupItems.length} 条` });
+				for (const ev of groupItems) this.renderItem(g, ev);
+			}
 		}
 	}
 
@@ -1217,12 +1313,18 @@ export class OutlineByDateView extends ItemView {
 		const lvRaw = typeof ev.level === "number" && ev.level >= 1 && ev.level <= 6 ? Math.round(ev.level) : 1;
 		wrap.dataset.lv = String(lvRaw);
 		lay(wrap, {
-			display: "flex", alignItems: "flex-start", gap: "6px",
+			// 2026-11-27 布局重排：标题单独一行（flex-basis:100%），徽标/文件短名/字数落第二行。
+			// 原先它们全挤一行，标题被 min-width:0 压到 1 字宽 → 中文逐字竖排（用户截图「阅」）。
+			display: "flex", alignItems: "flex-start", flexWrap: "wrap", gap: "4px 6px",
 			// 上下 2px：行高已经从 40（按钮 30）压到 33，再压 4px 内距 →
 			// 28 条真渲染 1222px → 约 880px，落在用户给的 900px 目标内。
-			padding: "2px 6px", borderRadius: "6px",
+			padding: "5px 6px", borderRadius: "6px",
 			paddingLeft: `${6 + Math.min(lvRaw - 1, 3) * 16}px`,
+			cursor: "pointer",
 		});
+		// 整行点击跳转（2026-11-27 用户要求：取消 ↗ 按钮、点整行即跳）。
+		// 边界：失效标签 el.onclick / 右键菜单均 stopPropagation，不会误跳。
+		wrap.addEventListener("click", () => void this.jumpToEntry(ev));
 
 		// 等级徽标（2026-10-15，用户要求）：H1/H2/H3 一眼看出这条大纲的层级。
 		// 只有「大纲收录」写进来的条目带 level；手动新建的没有 → 就不显示，不硬凑。
@@ -1233,37 +1335,23 @@ export class OutlineByDateView extends ItemView {
 
 		const note = wrap.createSpan({ cls: "vc-obd-item-title", text: ev.note ?? "（空条目）" });
 		vis(note, {
-			flex: "1", minWidth: "0", fontSize: isMobile() ? "14px" : "12px", color: "var(--text-normal)",
-			// 2026-11-25 用户实测：手机上单行省略会把长标题裁掉，并撑出横向滚动条。
-			// 改为最多两行（CSS 里 line-clamp:2 接管 overflow），不再内联 nowrap / ellipsis。
-			// 全文仍放 title 兜底；两行高度比横向滚动条可接受得多。
+			// 261201 追加：↗ 按钮已移除、徽标很窄，标题不必独占一行；
+			// H1 徽标 + 标题同一行，只有极长标题才由 line-clamp 折到第二行。
+			flex: "1 1 auto", minWidth: "0", fontSize: isMobile() ? "14px" : "13px", color: "var(--text-normal)",
+			// 最多两行（CSS line-clamp:2 接管 overflow），不再内联 nowrap / ellipsis。
 			whiteSpace: "normal",
-			lineHeight: "1.5", cursor: "text",
+			lineHeight: "1.5", cursor: "pointer",
 		});
 		note.title =
 			(ev.note ?? "（空条目）") +
-			"\n点击编辑这条内容" +
+			"\n点击跳转到笔记中的位置（编辑内容请右键）" +
 			(ev.type !== "custom" ? `（${EVENT_META[ev.type]?.label ?? ev.type}）` : "");
-		note.addEventListener("click", () => void this.editItem(ev));
 
 		// 跳转到该条目在笔记中的位置（用户 2026-10-15：跨时间大纲要能跳转，不能只读）
-		// 时间轴形态下没有"文件分组头"承载来源，所以每条自己标一眼文件短名（按文件形态不显示，避免重复）
-		if (showFile) {
-			const f = wrap.createSpan({ cls: "vc-obd-item-file", text: shortName(ev.paths?.[0] ?? "") });
-			f.title = ev.paths?.[0] ?? "";
-		}
+		// 2026-11-29：时间轴也有来源分组头了，条目不再重复标文件名（用户明确要求去掉）。
+		// showFile 参数保留以兼容调用签名，但不再渲染 .vc-obd-item-file。
 
-		const jump = wrap.createEl("button", { text: "↗", cls: "vc-tool-btn vc-obd-item-jump" });
-		jump.title = "跳转到该条目在笔记中的位置";
-		// 尺寸 / 字号 / 内距**全部交给 CSS**（2026-10-31）：
-		// 这里原来是内联 `font-size + padding + line-height`（vis 带 !important），
-		// 移动端想放大成方形按钮时被内联值压死，只能靠再加更狠的 !important 打架。
-		// 现在 JS 只声明「别被 flex 压缩」，`.vc-obd-item-jump` 一处定形。
-		vis(jump, { flexShrink: "0" });
-		jump.addEventListener("click", (e) => {
-			e.stopPropagation();
-			void this.jumpToEntry(ev);
-		});
+		// 2026-11-27：↗ 跳转按钮已移除——整行点击即跳转（见 wrap.addEventListener("click")）。
 
 		// 字数先占位，等 fillSectionWords() 读完正文算出**这一节**的篇幅再回填。
 		// 口径（2026-10-22 修正）：显示的是标题下面这段正文 + 子节的字数，不是标题本身的字数
@@ -1447,7 +1535,7 @@ interface RedatePlan {
  * 让用户逐条确认，既能顺手去掉误判，也避免"条目突然不见了"的恐慌（它只是换了一天）。
  * 只改 `date`，`note` / `paths` / `createdAt` 一律不动。
  */
-class OutlineRedateModal extends Modal {
+class OutlineRedateModal extends ModalShell {
 	private picked = new Set<string>();
 	private settled = false;
 	private finish: (plans: RedatePlan[]) => void = () => {};
@@ -1478,18 +1566,17 @@ class OutlineRedateModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.empty();
-		contentEl.addClass("vc-obd-clean");
-		contentEl.createEl("h3", { text: `把 ${this.from} 的条目改回真实写作日` });
-		contentEl.createEl("p", {
+		// P9（2026-12-05）：收进外壳。说明进正文，计数与出口进底栏（原来底栏是自建 div）。
+		this.contentEl.addClass("vc-obd-clean");
+		const body = this.buildShell(`把 ${this.from} 的条目改回真实写作日`, "calendar-clock", { size: "lg" });
+		body.createEl("p", {
 			cls: "vc-obd-clean-tip",
 			text:
 				"依据：快照版本链里，这一节**第一次出现**的那天（不是收录那天）。" +
 				"只改日期，其它不动；没有快照证据的条目不会出现在这里。",
 		});
 
-		const list = contentEl.createDiv({ cls: "vc-obd-clean-list" });
+		const list = body.createDiv({ cls: "vc-obd-clean-list" });
 		for (const p of this.plans) {
 			const row = list.createEl("label", { cls: "vc-obd-clean-row" });
 			const cb = row.createEl("input", { type: "checkbox" });
@@ -1497,6 +1584,7 @@ class OutlineRedateModal extends Modal {
 			cb.addEventListener("change", () => {
 				if (cb.checked) this.picked.add(p.ev.id);
 				else this.picked.delete(p.ev.id);
+				refresh();
 			});
 			const main = row.createSpan({ cls: "vc-obd-clean-main" });
 			main.createSpan({ cls: "vc-obd-clean-title", text: p.ev.note ?? "（空条目）" });
@@ -1504,14 +1592,23 @@ class OutlineRedateModal extends Modal {
 			row.createSpan({ cls: "vc-obd-clean-file", text: shortName(p.ev.paths?.[0] ?? "") });
 		}
 
-		const foot = contentEl.createDiv({ cls: "vc-obd-clean-foot" });
-		const ok = foot.createEl("button", { text: `改到写作日（${this.picked.size} 条）`, cls: "mod-warning" });
+		const count = this.footEl.createDiv({ cls: "vc-obd-clean-count" });
+		const spacer = this.footEl.createDiv({ cls: "vc-obd-clean-fill" });
+		spacer.style.flex = "1";
+		const cancel = this.footEl.createEl("button", { text: "取消" });
+		cancel.addEventListener("click", () => this.close());
+		const ok = this.footEl.createEl("button", { cls: "mod-warning" });
 		ok.addEventListener("click", () => {
 			this.finish(this.plans.filter((p) => this.picked.has(p.ev.id)));
 			this.close();
 		});
-		const cancel = foot.createEl("button", { text: "取消" });
-		cancel.addEventListener("click", () => this.close());
+
+		const refresh = (): void => {
+			count.setText(`已选 ${this.picked.size} / ${this.plans.length} 条`);
+			ok.setText(`改到写作日（${this.picked.size} 条）`);
+			ok.disabled = this.picked.size === 0;
+		};
+		refresh();
 	}
 
 	onClose(): void {
@@ -1527,7 +1624,7 @@ class OutlineRedateModal extends Modal {
  * 但**也可能误伤**「今天确实在老笔记里新增了一节」。所以默认全选、允许取消，且不提供"一键静默删"。
  * 只删 `events.json` 里的条目，绝不触碰笔记正文。
  */
-class OutlineCleanupModal extends Modal {
+class OutlineCleanupModal extends ModalShell {
 	private picked = new Set<string>();
 	private settled = false;
 	private finish: (ids: string[]) => void = () => {};
@@ -1555,11 +1652,14 @@ class OutlineCleanupModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.empty();
-		contentEl.addClass("vc-obd-clean");
-		contentEl.createEl("h3", { text: this.copy?.title ?? `清理 ${this.date} 的可疑条目` });
-		contentEl.createEl("p", {
+		// P9（2026-12-05）：收进外壳。删条目是破坏性动作 → 壳头走危险档（红收边），
+		// 「删除选中的 N 条」仍在底栏最右，计数实时更。
+		this.contentEl.addClass("vc-obd-clean");
+		const body = this.buildShell(this.copy?.title ?? `清理 ${this.date} 的可疑条目`, "eraser", {
+			size: "lg",
+			danger: true,
+		});
+		body.createEl("p", {
 			cls: "vc-obd-clean-tip",
 			text:
 				this.copy?.tip ??
@@ -1567,7 +1667,7 @@ class OutlineCleanupModal extends Modal {
 					"（只删除大纲条目，不会改动任何笔记正文）",
 		});
 
-		const list = contentEl.createDiv({ cls: "vc-obd-clean-list" });
+		const list = body.createDiv({ cls: "vc-obd-clean-list" });
 		for (const it of this.items) {
 			const row = list.createEl("label", { cls: "vc-obd-clean-row" });
 			const cb = row.createEl("input", { type: "checkbox" });
@@ -1575,6 +1675,7 @@ class OutlineCleanupModal extends Modal {
 			cb.addEventListener("change", () => {
 				if (cb.checked) this.picked.add(it.id);
 				else this.picked.delete(it.id);
+				refresh();
 			});
 			const main = row.createSpan({ cls: "vc-obd-clean-main" });
 			if (typeof it.level === "number") {
@@ -1584,14 +1685,23 @@ class OutlineCleanupModal extends Modal {
 			row.createSpan({ cls: "vc-obd-clean-file", text: shortName(it.paths?.[0] ?? "") });
 		}
 
-		const foot = contentEl.createDiv({ cls: "vc-obd-clean-foot" });
-		const ok = foot.createEl("button", { text: `删除选中的 ${this.picked.size} 条`, cls: "mod-warning" });
+		const count = this.footEl.createDiv({ cls: "vc-obd-clean-count" });
+		const spacer = this.footEl.createDiv({ cls: "vc-obd-clean-fill" });
+		spacer.style.flex = "1";
+		const cancel = this.footEl.createEl("button", { text: "取消" });
+		cancel.addEventListener("click", () => this.close());
+		const ok = this.footEl.createEl("button", { cls: "mod-warning" });
 		ok.addEventListener("click", () => {
 			this.finish([...this.picked]);
 			this.close();
 		});
-		const cancel = foot.createEl("button", { text: "取消" });
-		cancel.addEventListener("click", () => this.close());
+
+		const refresh = (): void => {
+			count.setText(`已选 ${this.picked.size} / ${this.items.length} 条`);
+			ok.setText(`删除选中的 ${this.picked.size} 条`);
+			ok.disabled = this.picked.size === 0;
+		};
+		refresh();
 	}
 
 	onClose(): void {
@@ -1601,7 +1711,7 @@ class OutlineCleanupModal extends Modal {
 }
 
 /** 补录预览模态：按天分组列出待补条目，默认全选，可逐条取消。 */
-class OutlineBackfillModal extends Modal {
+class OutlineBackfillModal extends ModalShell {
 	private picked = new Set<string>();
 	private settled = false;
 	private finish: (items: BackfillItem[]) => void = () => {};
@@ -1632,20 +1742,16 @@ class OutlineBackfillModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.empty();
-		contentEl.addClass("vc-sm");
-		contentEl.createEl("h3", { text: `补录条目（${this.items.length} 条待补）` });
-		contentEl.createDiv({
+		// P9（2026-12-05）：收进外壳。全选 / 清空从正文顶部挪到底栏左侧（列表操作贴近列表），
+		// 「补录选中的」作为主行动留在右下。
+		const body = this.buildShell(`补录条目（${this.items.length} 条待补）`, "clipboard-list", { size: "lg" });
+		body.addClass("vc-sm");
+		body.createDiv({
 			cls: "vc-sm-hint",
 			text: "按快照里的真实写作日分组；默认全选，取消不该补的那些。执行后可在对应日期看到条目。",
 		});
 
-		const bar = contentEl.createDiv({ cls: "vc-sm-actions" });
-		bar.createEl("button", { text: "全选" }).addEventListener("click", () => this.setAll(true));
-		bar.createEl("button", { text: "清空" }).addEventListener("click", () => this.setAll(false));
-
-		this.listEl = contentEl.createDiv({ cls: "vc-sm-outline" });
+		this.listEl = body.createDiv({ cls: "vc-sm-outline" });
 		for (const group of groupByDate(this.items)) {
 			this.listEl.createDiv({ cls: "vc-sm-section", text: group.date });
 			for (const it of group.items) {
@@ -1655,20 +1761,40 @@ class OutlineBackfillModal extends Modal {
 				cb.addEventListener("change", () => {
 					if (cb.checked) this.picked.add(keyOf(it));
 					else this.picked.delete(keyOf(it));
+					refresh();
 				});
 				row.createSpan({ cls: "vc-sm-outline-text", text: it.title });
 				row.createSpan({ cls: "vc-sm-outline-words", text: it.path });
 			}
 		}
 
-		const actions = contentEl.createDiv({ cls: "vc-sm-actions" });
-		actions
-			.createEl("button", { cls: "vc-sm-jump-outline", text: "补录选中的" })
-			.addEventListener("click", () => {
-				this.close();
-				this.finish(this.selection());
-			});
-		actions.createEl("button", { text: "取消" }).addEventListener("click", () => this.close());
+		const count = this.footEl.createDiv({ cls: "vc-obd-clean-count" });
+		const spacer = this.footEl.createDiv({ cls: "vc-obd-clean-fill" });
+		spacer.style.flex = "1";
+		const all = this.footEl.createEl("button", { text: "全选" });
+		all.addEventListener("click", () => {
+			this.setAll(true);
+			refresh();
+		});
+		const none = this.footEl.createEl("button", { text: "清空" });
+		none.addEventListener("click", () => {
+			this.setAll(false);
+			refresh();
+		});
+		const cancel = this.footEl.createEl("button", { text: "取消" });
+		cancel.addEventListener("click", () => this.close());
+		const ok = this.footEl.createEl("button", { cls: "vc-sm-jump-outline mod-cta" });
+		ok.addEventListener("click", () => {
+			this.close();
+			this.finish(this.selection());
+		});
+
+		const refresh = (): void => {
+			count.setText(`已选 ${this.picked.size} / ${this.items.length} 条`);
+			ok.setText(`补录选中的 ${this.picked.size} 条`);
+			ok.disabled = this.picked.size === 0;
+		};
+		refresh();
 	}
 
 	private setAll(on: boolean): void {

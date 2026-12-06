@@ -2,11 +2,12 @@
 //
 // 与「笔记体检」的分工：体检修 PDF 复制带来的乱格式（空格 / 断行），
 // 这里修结构层面的排版（属性块与标题之间、标题与正文之间、连续空行、文末换行、行尾空格）
-// 并把文件修改时间写进属性。规则在「设置 → 🧹 排版整理」里逐条开关。
+// 并把文件修改时间写进属性。规则在「设置 → 排版整理」里逐条开关。
 //
 // 写回前一律先备份原文到导出目录，并记审计，可整批撤销。
 
-import { App, Modal, Notice, TFile } from "obsidian";
+import { App, Notice, TFile } from "obsidian";
+import { ModalShell } from "./modal-shell";
 import type VaultChangelog from "../main";
 import { scanLintIssues, type LintScanItem } from "../core/linter";
 import { applyLintBatch, lintIgnoreFolders, lintOptionsOf } from "../commands/linter";
@@ -20,7 +21,7 @@ const clip = (s: string, n = 60): string => {
 	return t.length > n ? `${t.slice(0, n)}…` : t;
 };
 
-export class LinterModal extends Modal {
+export class LinterModal extends ModalShell {
 	private items: LintScanItem[] = [];
 	private fixed = new Set<string>();
 	private busy = false;
@@ -39,9 +40,9 @@ export class LinterModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
+		// P1（2026-12-05）：从裸 Modal 收进统一外壳——标题进标题栏、底栏固定、列表独立滚动
+		const contentEl = this.buildShell("排版整理 · 空行与修改时间属性", "wand-2", { size: "lg" });
 		contentEl.addClass("vc-nh");
-		contentEl.createEl("h3", { text: "排版整理 · 空行与修改时间属性" });
 		contentEl.createEl("p", {
 			cls: "vc-nh-desc",
 			text:
@@ -76,12 +77,13 @@ export class LinterModal extends Modal {
 
 		const ruleRow = contentEl.createDiv({ cls: "vc-nh-opts" });
 		const ruleLine = ruleRow.createDiv({ cls: "vc-nh-opt vc-nh-opt-sub" });
-		ruleLine.setText(rules.length ? `生效规则：${rules.join(" / ")}` : "当前没有勾选任何规则，可在设置页「🧹 排版整理」里开启。");
+		ruleLine.setText(rules.length ? `生效规则：${rules.join(" / ")}` : "当前没有勾选任何规则，可在设置页「排版整理」里开启。");
 
 		this.statusEl = contentEl.createDiv({ cls: "vc-nh-status" });
 		this.listEl = contentEl.createDiv({ cls: "vc-nh-list" });
 
-		const foot = contentEl.createDiv({ cls: "vc-nh-foot" });
+		const foot = this.footEl;
+		foot.addClass("vc-nh-foot");
 		const setBtn = foot.createEl("button", { text: "规则设置", cls: "vc-rp-shelf-btn" });
 		setBtn.addEventListener("click", () => {
 			this.close();

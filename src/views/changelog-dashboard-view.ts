@@ -1,3 +1,4 @@
+import { setEmojiIcon } from "../ui/emoji-icon-map";
 // 看板（Dashboard）主视图：10+ 模块竖向排列 ——
 // ① 顶栏月份切换 / ② 概览统计 / ③ 写作画像 / ④ 贡献日历 / ⑤ 本月趋势
 // ⑥ 日报表 / ⑦ 状态分布 / ⑧ 最活跃文件 / ⑨ 周活跃分布 / ⑩ 近半年对比 / ⑪ 导出中心 / ⑫ 发布到 Git
@@ -6,6 +7,7 @@ import { ItemView, Notice, TFile, WorkspaceLeaf, normalizePath, setIcon } from "
 import type { App } from "obsidian";
 import type VaultChangelog from "../main";
 import { buildTodayPanel } from "../ui/today-panel";
+import { copyTextToClipboard } from "../ui/underline-menu";
 import { DayChangesModal } from "../ui/day-changes-modal";
 import type {
 	ChangeSource,
@@ -18,6 +20,7 @@ import { formatBytes } from "../settings";
 import { dateKey, monthKey, todayISO as isoToday } from "../utils/date";
 import { countBy, netByDay, sumNet, topEntries } from "../utils/agg";
 import { extractStrikethroughs, extractUnderlines } from "../core/underline";
+import { buildRepoDigest } from "../core/repo-digest";
 import {
 	buildCard,
 	buildContribCalendar,
@@ -81,7 +84,8 @@ import {
 } from "../ui/year-growth";
 import { buildReorgCard } from "../ui/reorg-card";
 import { buildLineageEdges, buildRefactorLineage } from "../ui/refactor-lineage";
-import { getReadingStatus, isOverdue, READING_PLAN_FIELD } from "../reading-status";
+import { getReadingStatus, getNoteTags, isOverdue, READING_PLAN_FIELD } from "../reading-status";
+import { buildKeywordDrift } from "../core/keyword-drift";
 import { runReorgWithNotice } from "../reorg-executor";
 import { ReorgPreviewModal } from "../ui/reorg-preview-modal";
 import {
@@ -250,6 +254,22 @@ export class ChangelogDashboardView extends ItemView {
 			this.contextualHint = undefined;
 		}
 		this.unsub = store.subscribe(() => this.scheduleRender());
+		// 离开看板（切到其他标签页）时立刻作废在跑的渲染链；回来时若期间有脏数据再补渲染。
+		// 只按 isShown 判断真正不可见，分栏里「可见但非 active」不取消，避免误伤。
+		this.registerEvent(
+			this.app.workspace.on("active-leaf-change", () => {
+				if (this.closed) return;
+				if (!this.isVisible()) {
+					if (this.isRendering) this.renderDirty = true;
+					this.renderSeq++;
+					return;
+				}
+				if (this.renderDirty) {
+					this.renderDirty = false;
+					this.scheduleRender(true);
+				}
+			}),
+		);
 		// 首屏渲染延后一帧：onOpen 里的 setMonth/setWeekFilter 会触发订阅回调，
 		// 与这里的同步 render 在同一帧叠加成两次全量渲染，首开明显发涩（2026-09-29 卡顿修复）。
 		window.setTimeout(() => {
@@ -289,14 +309,37 @@ export class ChangelogDashboardView extends ItemView {
 	onResize(): void {
 		this.scheduleRender();
 	}
+	/** Obsidian 的可见性判断：优先用 isShown（隐藏祖先也算不可见），否则回退 offsetParent。 */
+	private isVisible(): boolean {
+		const el = this.containerEl as HTMLElement & { isShown?: () => boolean };
+		return typeof el.isShown === "function" ? el.isShown() : el.offsetParent !== null;
+	}
+	/** 渲染序号 + 关闭双重校验：过期渲染链不再取数、不再写 DOM。 */
+	private isCurrent(seq: number): boolean {
+		return !this.closed && seq === this.renderSeq;
+	}
 	async onClose(): Promise<void> {
 		this.closed = true;
+		this.renderSeq++;
 		this.unsub?.();
 		this.unsub = null;
 		if (this.renderTimer !== null) {
 			clearTimeout(this.renderTimer);
 			this.renderTimer = null;
 		}
+		// 关闭即释放全库级缓存：下次打开必须重扫，避免长期挂着旧结果/占内存。
+		this.hotColdPromise = null;
+		this.hotColdAt = 0;
+		this.monthAllCache = null;
+		this.wordDataCache = null;
+		this.wordDataAt = 0;
+		this.dupCache = null;
+		this.dupCacheAt = 0;
+		this.cacheStats = null;
+		this.cacheStatsAt = 0;
+		this.staleCacheBy.clear();
+		this.lineageEdgesCache = null;
+		this.lineageEdgesAt = 0;
 		this.contentEl.empty();
 	}
 
@@ -308,7 +351,7 @@ export class ChangelogDashboardView extends ItemView {
 	private async buildYearGrowthCard(src: ChangeSource | null): Promise<HTMLElement> {
 		if (!src) {
 			return buildCard({
-				icon: "📊",
+				icon: "bar-chart-3",
 				title: "年度增长趋势",
 				content: buildEmptyState({ icon: "alert-triangle", text: "后端不可用" }),
 			});
@@ -342,7 +385,7 @@ export class ChangelogDashboardView extends ItemView {
 			buildYearGrowthChart(r, (mo) => void this.toggleGrowthDetail(result, mo, detail));
 		chartWrap.appendChild(draw(result));
 		if (!result.hasAnyData) {
-			chartWrap.appendChild(buildEmptyState({ icon: "calendar-x", text: "本年暂无记录" }));
+			chartWrap.appendChild(buildEmptyState({ icon: "calendar-x", text: "本年暂无记录", sub: "今年还没有捕获到笔记变动；编辑笔记后自动出现。" }));
 		}
 		chartWrap.appendChild(detail);
 
@@ -362,7 +405,7 @@ export class ChangelogDashboardView extends ItemView {
 		});
 
 		return buildCard({
-			icon: "📊",
+			icon: "bar-chart-3",
 			title: "年度增长趋势",
 			content: chartWrap,
 			actions: [prev, next],
@@ -467,7 +510,7 @@ export class ChangelogDashboardView extends ItemView {
 	private async buildMarkupCard(monthAll: FileChange[]): Promise<HTMLElement> {
 		if (monthAll.length === 0) {
 			return buildCard({
-				icon: "✍️",
+				icon: "pen-line",
 				title: "整理标记统计（本月变动笔记）",
 				content: buildEmptyState({
 					icon: "minus",
@@ -515,7 +558,7 @@ export class ChangelogDashboardView extends ItemView {
 		row2.createSpan({ cls: "vc-markup-num", text: String(m.s) });
 		row2.createSpan({ cls: "vc-markup-label", text: "篇含删除线（待定删）" });
 		return buildCard({
-			icon: "✍️",
+			icon: "pen-line",
 			title: "整理标记统计（本月变动笔记）",
 			content: body,
 		});
@@ -547,7 +590,7 @@ export class ChangelogDashboardView extends ItemView {
 			await this.plugin.saveSettings();
 			this.render();
 		});
-		return buildCard({ icon: "🔍", title: "按文件夹 / 标签筛选", content: wrap });
+		return buildCard({ icon: "search", title: "按文件夹 / 标签筛选", content: wrap });
 	}
 
 	private isRendering = false;
@@ -590,16 +633,16 @@ export class ChangelogDashboardView extends ItemView {
 		const s = this.plugin.store.getState();
 		return `${s.selectedMonth}|${s.refreshSignal}|${s.dayFilter ?? ""}|${s.weekFilter ?? ""}|${s.statusFilter?.join(",") ?? ""}|${s.sinceOpen ?? ""}`;
 	}
-	private scheduleRender(): void {
+	private scheduleRender(force = false): void {
 		// 视图不可见（切到别的标签页 / 侧栏收起）时跳过渲染，仅置脏，待可见再补
-		if (this.containerEl.offsetParent === null) {
+		if (!this.isVisible()) {
 			this.renderDirty = true;
 			return;
 		}
 		// 防抖：编辑高频触发 store 订阅回调时，合并为一次渲染，避免整页反复全量重算导致卡顿/死机。
 		// 渲染进行中（isRendering）的调用仍走即时路径，保证当前帧不丢失。
 		const fp = this.stateFp();
-		if (fp === this.lastRenderFp) return; // 数据无变化，跳过全量重建
+		if (!force && fp === this.lastRenderFp) return; // 数据无变化，跳过全量重建
 		if (this.isRendering) {
 			// 正在渲染：不立即重入（否则新 render 会让 renderSeq 变化，导致当前分帧渲染
 			// 中途 rafAppend 校验失败、断点之后的卡片永远 append 不上 → 底部空白/加载不出来）。
@@ -622,6 +665,10 @@ export class ChangelogDashboardView extends ItemView {
 		injectVcFeatureStyles();
 		// 重入熔断：防止 store 订阅回调在渲染进行中再次同步触发 render 导致递归死循环
 		if (this.closed) return; // 视图已关闭，放弃渲染，避免写入已卸载 DOM
+		if (!this.isVisible()) {
+			this.renderDirty = true; // 不可见时连骨架屏都不铺，彻底不启动全库取数
+			return;
+		}
 		if (this.isRendering) return;
 		this.isRendering = true;
 		// 滚动位置保持：doRender 会 empty()+分帧 append 整页，滚动条会被打回顶部。
@@ -629,8 +676,11 @@ export class ChangelogDashboardView extends ItemView {
 		const keepScrollTop = this.contentEl.scrollTop;
 		try {
 			await this.doRender();
-			// 渲染完成：记录本次 store 状态指纹，供 scheduleRender 判断「数据无变化则跳过」
-			this.lastRenderFp = this.stateFp();
+			// 渲染完成：记录本次 store 状态指纹，供 scheduleRender 判断「数据无变化则跳过」。
+			// BUG-03：若 doRender 期间数据变了（renderDirty），此时 stateFp() 已是新值，
+			// 无条件写入会让 finally 的补渲染因指纹相等被跳过 → 变更永不上屏。
+			// 有脏标志时不写，让下一轮必然执行。
+			if (!this.renderDirty) this.lastRenderFp = this.stateFp();
 			// 等一帧让分帧 append 后的布局稳定再恢复，否则内容高度不足时设置会被浏览器 clamp 掉。
 			requestAnimationFrame(() => {
 				if (!this.closed) this.contentEl.scrollTop = keepScrollTop;
@@ -715,11 +765,60 @@ export class ChangelogDashboardView extends ItemView {
 		return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 	}
 
+	/** 生成「点按后才统计」的重卡：首屏只放占位，避免全库 stat / O(n²) 比对抢主线程。 */
+	private lazyHeavyCard(
+		seq: number,
+		icon: string,
+		title: string,
+		loader: () => Promise<HTMLElement>,
+		hint = "点按后再统计，避免首屏全库扫描",
+	): HTMLElement {
+		const body = buildEmptyState({ icon: "loader", text: hint });
+		const btn = document.createElement("button");
+		btn.className = "vc-tool-btn";
+		btn.textContent = "展开统计";
+		const card = buildCard({ icon, title, content: body, actions: [btn] });
+		let started = false;
+		btn.addEventListener("click", async () => {
+			if (started) return;
+			started = true;
+			btn.disabled = true;
+			btn.textContent = "统计中…";
+			body.empty();
+			body.createDiv({ cls: "vc-muted", text: "正在统计…" });
+			try {
+				const real = await loader();
+				if (!this.isCurrent(seq)) return;
+				card.replaceWith(real);
+			} catch {
+				if (!this.isCurrent(seq)) return;
+				body.empty();
+				body.createDiv({ cls: "vc-muted", text: "统计失败，请重试。" });
+				started = false;
+				btn.disabled = false;
+				btn.textContent = "重试";
+			}
+		});
+		return card;
+	}
+
+	/** 冷热分区数据按需发起（30s TTL），不再在首屏直接创建 promise。 */
+	private ensureHotCold(
+		src: ChangeSource | null,
+		monthAll: FileChange[],
+	): Promise<import("../ui/hot-cold").HotColdResult | null> {
+		if (!this.hotColdPromise || Date.now() - this.hotColdAt > 30_000) {
+			this.hotColdAt = Date.now();
+			this.hotColdPromise = gatherHotColdData(this.app, src, monthAll).catch(() => null);
+		}
+		return this.hotColdPromise;
+	}
+
 	/** 5.1：带渲染序号校验地把一个区块上屏；过期渲染（已有更新的 render 启动）直接丢弃，避免并发写 DOM 错乱。 */
 	private async rafAppend(seq: number, target: HTMLElement, el: HTMLElement): Promise<boolean> {
-		if (seq !== this.renderSeq) return false;
+		if (!this.isCurrent(seq)) return false;
 		await this.raf();
-		if (seq !== this.renderSeq) return false;
+		if (!this.isCurrent(seq)) return false;
 		target.appendChild(el);
 		return true;
 	}
@@ -731,9 +830,9 @@ export class ChangelogDashboardView extends ItemView {
 		el: HTMLElement,
 		ref: ChildNode | null,
 	): Promise<boolean> {
-		if (seq !== this.renderSeq) return false;
+		if (!this.isCurrent(seq)) return false;
 		await this.raf();
-		if (seq !== this.renderSeq) return false;
+		if (!this.isCurrent(seq)) return false;
 		target.insertBefore(el, ref);
 		return true;
 	}
@@ -741,18 +840,19 @@ export class ChangelogDashboardView extends ItemView {
 	private async doRender(): Promise<void> {
 		const store: ChangelogStore = this.plugin.store;
 		const state = store.getState();
+		// 防闪烁：双缓冲渲染 —— 旧内容保持在屏，先离屏建好整棵新 DOM，
+		// 全部数据就绪后一次性替换；渲染序号保证并发渲染只有最新一次上屏。
+		// 序号必须在第一次 await 之前分配，离开视图时 ++renderSeq 才能取消后续所有取数。
+		const seq = ++this.renderSeq;
 		// 骨架屏：异步取数(loadMonth/缓存统计/明细)期间先铺占位卡片，消除白屏与卡顿感。
 		// 仅当内容区为空时插入（首次渲染/被 render() 清空后），数据就绪后由下方整棵 root 顶替。
 		if (!this.contentEl.firstChild) {
 			this.contentEl.appendChild(buildDashboardSkeleton());
 		}
 		let data = await loadMonth(this.src, state);
+		if (!this.isCurrent(seq)) return;
 		const month = state.selectedMonth;
 		const src = this.src;
-
-		// 防闪烁：双缓冲渲染 —— 旧内容保持在屏，先离屏建好整棵新 DOM，
-		// 全部数据就绪后一次性替换；渲染序号保证并发渲染只有最新一次上屏。
-		const seq = ++this.renderSeq;
 		const prevScroll = this.contentEl.scrollTop;
 		// 注意：不再 this.monthCache.clear() —— monthCache 以「月份」为 key 天然跨渲染复用，
 		// 贡献日历(loadYearDays×12) 与 趋势卡(buildTrend×6) 命中缓存后避免每次渲染重读全年后端，
@@ -766,6 +866,7 @@ export class ChangelogDashboardView extends ItemView {
 			}
 			this.cacheStatsAt = Date.now();
 		}
+		if (!this.isCurrent(seq)) return;
 		// 全月未过滤明细：供状态分布/最活跃文件/周活跃分布/写作画像使用
 		// （与「概览统计」的已过滤口径区分，避免筛选后这些模块变成单色/异常）
 		// 同月 + 未刷新时复用缓存，避免每次 render 重读全月变更（getFileChanges 扫 blob）。
@@ -777,9 +878,11 @@ export class ChangelogDashboardView extends ItemView {
 			monthAll = this.src ? await this.src.getFileChanges({ month }) : [];
 			this.monthAllCache = { key: monthAllKey, data: monthAll };
 		}
+		if (!this.isCurrent(seq)) return;
 
 		// 合并 / 拆分 / 重组 事件（手动标记 + 后续自动疑似），用于徽章与重组卡
 		const events: ChangelogEvent[] = await this.plugin.events.load();
+		if (!this.isCurrent(seq)) return;
 		const pathEvents = buildPathEventMap(events);
 
 		// 三.F 正向聚合：按文件夹 / 标签只看指定范围的变动（纯本地筛选，与真正的 git 无关）
@@ -797,16 +900,25 @@ export class ChangelogDashboardView extends ItemView {
 		// 抽取后的各子卡共享依赖，避免变量层层透传
 		const d: DashDeps = { store, state, data, month, src, monthAll, events, pathEvents };
 
-		// 冷热分区数据（全库累计口径，30s TTL）：这里只**发起**不 await，
-		// 真正的全库扫描在后台跑，冷热卡自己 await 同一条 promise（见下方 ⑧-c）。
-		if (!this.hotColdPromise || Date.now() - this.hotColdAt > 30_000) {
-			this.hotColdAt = Date.now();
-			this.hotColdPromise = gatherHotColdData(this.app, src, monthAll).catch(() => null);
-		}
+		// 冷热分区数据（全库累计口径，30s TTL）已改为点按卡片才通过 ensureHotCold 发起，首屏不再创建 promise。
 		// curMonth 提前到 doRender 作用域，供顶栏卡 / 洞察卡共用
 		const curMonth = monthKey(new Date());
 		// 今日日期串（供 B·收件箱本地语义使用，原由顶栏卡内联、提取后上提到此处）
 		const todayISO = dateKey(new Date());
+
+		// 仓库级摘要：一句话回答「这段时间仓库发生了什么 / 该关注什么」。
+		// 直接复用 monthAll（其缓存键含月份 + refreshSignal），不新增 IO，也不受正向筛选影响。
+		const digest = buildRepoDigest({ changes: monthAll, month, todayISO });
+		const digestBody = document.createElement("div");
+		digestBody.className = "vc-repo-digest";
+		digestBody.createSpan({ cls: "vc-repo-digest-text", text: digest.text });
+		// VC-R4：卡上复制按钮，点击复制当前口径摘要；与命令面板命令共用同一份文本。
+		const digestCopy = digestBody.createEl("button", { cls: "vc-repo-digest-copy", text: "复制摘要" });
+		digestCopy.title = "复制当前仓库脉搏摘要到剪贴板（命令面板：复制仓库脉搏摘要）";
+		digestCopy.addEventListener("click", () => void copyTextToClipboard(digest.text).then((ok) => {
+			new Notice(ok ? "仓库脉搏摘要已复制" : "复制失败，请检查剪贴板权限", 4000);
+		}));
+		const digestCard = buildCard({ icon: "compass", title: "仓库脉搏", content: digestBody });
 
 		// 情境化默认视图：本次打开落地的情境提示（手动导航后清除）
 		if (this.contextualHint) {
@@ -894,16 +1006,25 @@ export class ChangelogDashboardView extends ItemView {
 		// 卡片统一竖向排列（不再横向分栏）
 
 		// 概览 / 画像 / 打卡 / 小结 / 今日聚焦 / 本周回顾 等聚合卡统一抽取到 renderInsightSection
-		const ins = await this.renderInsightSection(d, curMonth);
+		const ins = await this.renderInsightSection(d, curMonth, seq);
+		if (!this.isCurrent(seq)) return;
 
 		// ②-d 洞察模块群：与「时间×数量」类图表领域不同的卡片（陈旧/活跃文件夹/高产日榜）
 		const staleCard = await this.buildStaleCard();
-		const dupCard = await this.buildDuplicateCard();
+		if (!this.isCurrent(seq)) return;
+		const dupCard = this.lazyHeavyCard(
+			seq,
+			"copy",
+			"重复文件",
+			() => this.buildDuplicateCard(),
+			"点按后再扫描重复文件（O(n²) 全库比对）",
+		);
 		const folderCard = this.buildFolderActivityCard(data.changes);
 		const topDaysCard = this.buildTopDaysCard(data.changes);
 
 		// ③ 贡献日历卡（2.0 升级：GitHub 式年度贡献图，支持 年/月 切换）
 		const yearDays = await this.loadYearDays(month);
+		if (!this.isCurrent(seq)) return;
 		const heatCard = this.renderContribCard(d, yearDays);
 
 		// ④ 趋势双折线卡（核心新增）
@@ -914,7 +1035,7 @@ export class ChangelogDashboardView extends ItemView {
 
 		// ⑥ 状态分布卡（新增文件模块）：新增/修改/删除 占比，点击可下钻筛选
 		const statusBody = buildStatusDist(monthAll, (s) => store.setStatusFilter([s]));
-		const statusCard = buildCard({ icon: "🧩", title: "状态分布", content: statusBody });
+		const statusCard = buildCard({ icon: "puzzle", title: "状态分布", content: statusBody });
 
 		// ⑦ 最活跃文件 Top 10 卡（新增文件模块）：本月变更次数最多的文件
 		const topBody = buildTopFiles(
@@ -928,38 +1049,50 @@ export class ChangelogDashboardView extends ItemView {
 				}
 			},
 		);
-		const topFilesCard = buildCard({ icon: "🏆", title: "最活跃文件 Top 10", content: topBody });
+		const topFilesCard = buildCard({ icon: "trophy", title: "最活跃文件 Top 10", content: topBody });
 
 		// ⑧ 周活跃分布卡（新增文件模块）：按星期统计变更频次
 		const weekBody = buildWeekdayDist(monthAll);
-		const weekCard = buildCard({ icon: "📆", title: "周活跃分布", content: weekBody });
+		const weekCard = buildCard({ icon: "calendar-days", title: "周活跃分布", content: weekBody });
 
 		// ⑧-b 变动幅度分布卡：本月变更按「净字数幅度」分 4 段（±300 字阈值），按文件数统计，移动端友好的文字+数字卡片
 		const magBody = this.buildMagnitudeDist(monthAll);
-		const magCard = buildCard({ icon: "📶", title: "变动幅度分布（±300 字）", content: magBody });
+		const magCard = buildCard({ icon: "activity", title: "变动幅度分布（±300 字）", content: magBody });
 
-		// ⑧-c 变动文件冷热分区卡：冷/热占比条 + 变动频次分布卡片，点击下钻文件列表
-		let hcCard: HTMLElement | null = null;
-		const hc = await this.hotColdPromise;
-		if (hc) {
-			const hcBody = buildHotColdCard({
-				result: hc,
-				onOpenBucket: (key) => {
-					const fs = filesInBucket(hc, key);
-					const label = CHANGE_BUCKETS.find((b) => b.key === key)?.label ?? "";
-					new HotColdFileModal(this.app, `变动频次 · ${label}（${fs.length}）`, fs, (f) => this.archiveColdFile(f)).open();
-				},
-				onOpenCold: () => {
-					const fs = hc.files.filter((f) => f.changeCount === 0);
-					new HotColdFileModal(this.app, `冷文件 · 从未变动（${fs.length}）`, fs, (f) => this.archiveColdFile(f)).open();
-				},
-				onOpenHot: () => {
-					const fs = hc.files.filter((f) => f.changeCount > 0);
-					new HotColdFileModal(this.app, `热文件 · 累计变动（${fs.length}）`, fs, (f) => this.archiveColdFile(f)).open();
-				},
-			});
-			hcCard = buildCard({ icon: "🌡️", title: "变动文件冷热分区", content: hcBody, cls: "vc-card-noclip" });
-		}
+		// ⑧-c 变动文件冷热分区卡：改为点按后才跑全库变动频次扫描
+		const hcCard = this.lazyHeavyCard(
+			seq,
+			"thermometer",
+			"变动文件冷热分区",
+			async () => {
+				const hc = await this.ensureHotCold(src, monthAll);
+				if (!hc) {
+					return buildCard({
+						icon: "thermometer",
+						title: "变动文件冷热分区",
+						content: buildEmptyState({ icon: "info", text: "暂无冷热分区数据" }),
+					});
+				}
+				const hcBody = buildHotColdCard({
+					result: hc,
+					onOpenBucket: (key) => {
+						const fs = filesInBucket(hc, key);
+						const label = CHANGE_BUCKETS.find((b) => b.key === key)?.label ?? "";
+						new HotColdFileModal(this.app, `变动频次 · ${label}（${fs.length}）`, fs, (f) => this.archiveColdFile(f)).open();
+					},
+					onOpenCold: () => {
+						const fs = hc.files.filter((f) => f.changeCount === 0);
+						new HotColdFileModal(this.app, `冷文件 · 从未变动（${fs.length}）`, fs, (f) => this.archiveColdFile(f)).open();
+					},
+					onOpenHot: () => {
+						const fs = hc.files.filter((f) => f.changeCount > 0);
+						new HotColdFileModal(this.app, `热文件 · 累计变动（${fs.length}）`, fs, (f) => this.archiveColdFile(f)).open();
+					},
+				});
+				return buildCard({ icon: "thermometer", title: "变动文件冷热分区", content: hcBody, cls: "vc-card-noclip" });
+			},
+			"点按后再扫描全库变动频次",
+		);
 
 		// ⑧-d 变动文件趋势图卡：本周 vs 上周双折线对比，点击下钻对比 + 本周变动文件
 		let weekTrendCard: HTMLElement | null = null;
@@ -967,15 +1100,17 @@ export class ChangelogDashboardView extends ItemView {
 			const trendBody = buildTrendCard(ins.trendData, () => {
 				new WeeklyTrendModal(this.app, ins.trendData!).open();
 			});
-			weekTrendCard = buildCard({ icon: "📈", title: "变动文件趋势 · 本周 vs 上周", content: trendBody, cls: "vc-card-noclip" });
+			weekTrendCard = buildCard({ icon: "trending-up", title: "变动文件趋势 · 本周 vs 上周", content: trendBody, cls: "vc-card-noclip" });
 		}
 
 		// 底部整宽：近半年趋势 + 导出中心 + 发布流
 		const sixCard = await this.renderSixCard(month);
+		if (!this.isCurrent(seq)) return;
 
 		const exportCard = this.buildExportEntryCard();
 
 		const publishCard = await this.renderPublishCard(src, store);
+		if (!this.isCurrent(seq)) return;
 
 		// 按语义分节（竖向排列 + 节标题），统一观感与阅读动线
 		// collapsible=true 时点击标题栏可折叠/展开正文
@@ -1010,7 +1145,7 @@ export class ChangelogDashboardView extends ItemView {
 		// 空数据引导页：当月无任何变更时，给出上手引导而非一片空白
 		if (data.entries.length === 0) {
 			const guideCard = buildCard({
-				icon: "🌱",
+				icon: "sprout",
 				title: "开始记录你的写作变动",
 				content: (() => {
 					const c = document.createElement("div");
@@ -1021,32 +1156,33 @@ export class ChangelogDashboardView extends ItemView {
 					});
 					const tips = c.createDiv({ cls: "vc-guide-tips" });
 					const items: [string, string][] = [
-						["✍️", "新建或编辑任意笔记，次日即可在看板看到写作趋势"],
-						["🗓️", "贡献日历会逐日点亮，记录你的写作节奏"],
-						["🔍", "用顶部筛选按「某天 / 状态」下钻查看明细"],
-						["📤", "随时导出 Markdown 报告，或发布到 Git 留痕"],
+						["pen-line", "新建或编辑任意笔记，次日即可在看板看到写作趋势"],
+						["calendar-days", "贡献日历会逐日点亮，记录你的写作节奏"],
+						["search", "用顶部筛选按「某天 / 状态」下钻查看明细"],
+						["upload", "随时导出 Markdown 报告，或发布到 Git 留痕"],
 					];
 					for (const [ic, tx] of items) {
 						const t = tips.createDiv({ cls: "vc-guide-tip" });
-						t.createSpan({ cls: "vc-guide-ico", text: ic });
+						const gi = t.createSpan({ cls: "vc-guide-ico" });
 						t.createSpan({ cls: "vc-guide-txt", text: tx });
 					}
 					return c;
 				})(),
 			});
 			guideCard.classList.add("vc-guide-card");
-			if (!(await this.rafAppend(seq, zoneDash, section("🚀 快速上手", [guideCard])))) return;
+			if (!(await this.rafAppend(seq, zoneDash, section("快速上手", [guideCard])))) return;
 		}
 
 		// 概览与画像（仓库变动聚合）：仓库概况卡已归入下方「仓库笔记仪表盘」区（默认折叠）
 		const markupCard = await this.buildMarkupCard(monthAll);
+		if (!this.isCurrent(seq)) return;
 		if (
 			!(await this.rafAppend(
 				seq,
 				zoneDash,
 				section(
 					"概览与画像",
-					[ins.overviewCard, ins.profileCard, ins.streakCard, ins.insightCard, markupCard],
+					[digestCard, ins.overviewCard, ins.profileCard, ins.streakCard, ins.insightCard, markupCard],
 					{
 						sticky: true,
 					},
@@ -1067,13 +1203,14 @@ export class ChangelogDashboardView extends ItemView {
 		)
 			return;
 		// 年度增长趋势卡依赖 computeLiveWords（逐个读全库 md 算字数，很贵）。
-		// 首屏先放占位卡，算完原地替换，避免它阻塞「活跃度趋势」整节出图（2026-09-29 卡顿修复）。
-		const yearGrowthPh = buildCard({
-			icon: "📊",
-			title: "年度增长趋势",
-			content: buildEmptyState({ icon: "loader", text: "正在统计全库字数…" }),
-		});
-		void this.buildYearGrowthCard(src).then((c) => yearGrowthPh.replaceWith(c));
+		// 首屏只放占位，点按后才统计，不再后台无条件抢占主线程。
+		const yearGrowthPh = this.lazyHeavyCard(
+			seq,
+			"bar-chart-3",
+			"年度增长趋势",
+			() => this.buildYearGrowthCard(src),
+			"点按后再统计全库字数",
+		);
 		const trendSection = section(
 			"活跃度趋势",
 			[
@@ -1174,8 +1311,31 @@ export class ChangelogDashboardView extends ItemView {
 		)
 			return;
 
-		// ⑧-e 库健康：散点图默认折叠，不抢「今天该做什么」的首屏
-		const scatterCard = hc ? this.buildIdleScatterCard(hc.files) : null;
+		// ⑧-e 库健康：散点图默认折叠且按需统计，不抢「今天该做什么」的首屏
+		const scatterCard = this.lazyHeavyCard(
+			seq,
+			"stethoscope",
+			"库健康 · 文件冷区",
+			async () => {
+				const hc = await this.ensureHotCold(src, monthAll);
+				if (!hc) {
+					return buildCard({
+						icon: "heart-pulse",
+						title: "库健康 · 文件冷区",
+						content: buildEmptyState({ icon: "info", text: "暂无冷区数据" }),
+					});
+				}
+				return (
+					this.buildIdleScatterCard(hc.files) ??
+					buildCard({
+						icon: "heart-pulse",
+						title: "库健康 · 文件冷区",
+						content: buildEmptyState({ icon: "info", text: "暂无冷区文件" }),
+					})
+				);
+			},
+			"点按后再统计冷区文件",
+		);
 		if (scatterCard) {
 			if (
 				!(await this.rafAppend(
@@ -1198,8 +1358,10 @@ export class ChangelogDashboardView extends ItemView {
 			goalWord: ins.goalWord,
 			netWords: ins.netWordsTotal,
 			entries: data.entries,
+			monthAll,
 			todayISO,
 		});
+		if (!this.isCurrent(seq)) return;
 		if (!(await this.rafInsertBefore(seq, zoneOps, inbox, zoneOps.firstChild))) return;
 
 		// 仓库笔记仪表盘（默认折叠）：折叠时完全跳过 O(全库) 重算（概况 / treemap / 最近活跃），
@@ -1219,7 +1381,7 @@ export class ChangelogDashboardView extends ItemView {
 				this.wordDataAt = Date.now();
 			}
 			const fileWordData = this.wordDataCache;
-			const repoStatsCard = buildCard({ icon: "📊", title: "仓库概况", content: this.renderRepoStats(), cls: "vc-card-noclip" });
+			const repoStatsCard = buildCard({ icon: "bar-chart-3", title: "仓库概况", content: this.renderRepoStats(), cls: "vc-card-noclip" });
 			const wordRangeResult = calcWordRangeDist(fileWordData);
 			const wordRangeWrap = document.createElement("div");
 			wordRangeWrap.className = "vc-repo-wordrange";
@@ -1227,7 +1389,7 @@ export class ChangelogDashboardView extends ItemView {
 			repoStatsCard.querySelector(".vc-card-body")?.appendChild(wordRangeWrap);
 			const treemapTree = buildTreemapTree(fileWordData);
 			const treemapCard = buildCard({
-				icon: "🗺️",
+				icon: "map",
 				title: "文件夹分布图",
 				content: buildTreemap(treemapTree, {
 					sizeBy: "fileCount",
@@ -1246,22 +1408,22 @@ export class ChangelogDashboardView extends ItemView {
 				cls: "vc-card-noclip",
 			});
 			const statusCard = buildCard({
-				icon: "📖",
+				icon: "book-open",
 				title: "阅读状态分布",
 				content: this.buildReadingStatusDist(),
 			});
 			const ratingCard = buildCard({
-				icon: "⭐",
+				icon: "star",
 				title: "评分分布",
 				content: this.buildRatingDist(),
 			});
 			const progressCard = buildCard({
-				icon: "📈",
+				icon: "trending-up",
 				title: "阅读进度分布",
 				content: this.buildReadingProgressDist(),
 			});
 			const recentCard = buildCard({
-				icon: "🕐",
+				icon: "clock",
 				title: "最近活跃文件",
 				content: buildRecentActiveFiles(
 					calcRecentFiles(allFiles, 10),
@@ -1278,7 +1440,7 @@ export class ChangelogDashboardView extends ItemView {
 		}
 
 		// 双缓冲：仅最新一次渲染继续上屏（顶栏已提前上屏，此处只做过期校验，不再整树替换）
-		if (seq !== this.renderSeq) return;
+		if (!this.isCurrent(seq)) return;
 
 		// 首次渲染完成后标记：后续 render 不再播放入场动画，避免闪烁
 		if (!this._renderedOnce) {
@@ -1320,7 +1482,7 @@ export class ChangelogDashboardView extends ItemView {
 	}
 
 	/** 单次渲染内按月份的 entries 缓存（避免 loadYearDays 与 buildTrend 重复打后端）。 */
-	private async renderInsightSection(d: DashDeps, curMonth: string): Promise<InsightResult> {
+	private async renderInsightSection(d: DashDeps, curMonth: string, seq: number): Promise<InsightResult> {
 		const { data, month, monthAll, pathEvents } = d;
 		// ② 概览统计卡
 		const netWordsTotal = sumNet(data.changes);
@@ -1390,9 +1552,19 @@ export class ChangelogDashboardView extends ItemView {
 				},
 			},
 		);
-		const overviewCard = buildCard({ icon: "📈", title: "概览统计", content: overviewBody });
+		const overviewCard = buildCard({ icon: "trending-up", title: "概览统计", content: overviewBody });
 
-		// ②-b 写作画像卡（升级：画像指标 + 最佳时段预测 + 主题漂移 + 目标进度环）
+		// ②-b 写作画像卡（升级：画像指标 + 最佳时段预测 + 主题漂移 + 关键词维度 + 目标进度环）
+		// VC-R3：关键词漂移只读 metadataCache，取不到标签返回 null（UI 显示 —），不阻塞画像卡。
+		const filesByPath = new Map(this.app.vault.getMarkdownFiles().map((f) => [f.path, f]));
+		const keywordDrift = buildKeywordDrift({
+			paths: monthAll.map((c) => c.path),
+			prevPaths: prevChanges.map((c) => c.path),
+			tagOf: (p) => {
+				const f = filesByPath.get(p);
+				return f ? getNoteTags(this.app, f) : [];
+			},
+		});
 		const profileBody = buildWritingProfile(
 			data.entries,
 			monthAll,
@@ -1401,8 +1573,9 @@ export class ChangelogDashboardView extends ItemView {
 			this.plugin.settings.monthlyFileGoal,
 			prevChanges,
 			prev2Changes,
+			keywordDrift,
 		);
-		const profileCard = buildCard({ icon: "✍️", title: "写作画像", content: profileBody });
+		const profileCard = buildCard({ icon: "pen-line", title: "写作画像", content: profileBody });
 		// 主题漂移占比条点击下钻：打开该文件夹本月变动列表
 		profileBody.querySelectorAll(".vc-drift-bar-row").forEach((row) => {
 			const folder = row.getAttribute("data-folder");
@@ -1424,14 +1597,14 @@ export class ChangelogDashboardView extends ItemView {
 			const streakBody = document.createElement("div");
 			streakBody.className = "vc-streak";
 			const big = streakBody.createDiv({ cls: "vc-streak-big" });
-			big.createSpan({ cls: "vc-streak-flame", text: "🔥" });
+			const flame = big.createSpan({ cls: "vc-streak-flame" });
 			big.createSpan({ cls: "vc-streak-num", text: String(streak.current) });
 			big.createSpan({ cls: "vc-streak-unit", text: " 天连续写作" });
 			const sub = streakBody.createDiv({ cls: "vc-streak-sub" });
 			sub.createSpan({
 				text: `最长 ${streak.best} 天 · 累计活跃 ${streak.activeDays} 天`,
 			});
-			streakCard = buildCard({ icon: "🔥", title: "写作打卡", content: streakBody });
+			streakCard = buildCard({ icon: "flame", title: "写作打卡", content: streakBody });
 		}
 
 		// ②-e 本月小结卡（由右侧栏迁移而来）：连续/达标/环比 + 状态提醒 + 行动建议
@@ -1480,12 +1653,8 @@ export class ChangelogDashboardView extends ItemView {
 			const abandoned = detectAbandonedDrafts([...prevChanges, ...monthAll], todayStr);
 			// 热点文档（活跃分 Top，用于"当前热点"行）
 			const hotDocs = computeHotDocs([...prevChanges, ...monthAll], todayStr);
-			// 沉睡文档（>60 天未动）：复用 getStaleNotes 后端，给"复活/归档"提醒
-			let sleeping: { path: string; idleDays: number }[] = [];
-			const stale60 = await this.getStaleCached(60);
-			if (stale60) {
-				sleeping = stale60.notes.slice(0, 2).map((n) => ({ path: n.path, idleDays: n.daysSince }));
-			}
+			// 沉睡文档（>60 天未动）改为点按加载：getStaleCached 会 stat 全库，不放首屏。
+			const sleeping: { path: string; idleDays: number }[] = [];
 			const digestBody = buildDailyDigest({
 				monthChanges: monthAll,
 				prevChanges,
@@ -1498,7 +1667,40 @@ export class ChangelogDashboardView extends ItemView {
 			onHistoryClick: (p) => new FileHistoryModal(this.app, this.src!, p, this.plugin.store).open(),
 			pathEvents,
 		});
-			digestCard = buildCard({ icon: "🌞", title: "今日聚焦", content: digestBody });
+			digestCard = buildCard({ icon: "sun", title: "今日聚焦", content: digestBody });
+			const sleepSlot = digestBody.createDiv({
+				cls: "vc-muted vc-digest-sleep",
+				text: "沉睡提醒：点按后再统计（避免首屏全库 stat）",
+			});
+			const sleepBtn = document.createElement("button");
+			sleepBtn.className = "vc-tool-btn";
+			sleepBtn.textContent = "加载沉睡提醒";
+			sleepSlot.appendChild(sleepBtn);
+			sleepBtn.addEventListener("click", async () => {
+				if (sleepBtn.disabled) return;
+				sleepBtn.disabled = true;
+				sleepBtn.textContent = "统计中…";
+				try {
+					const stale60 = await this.getStaleCached(60);
+					if (!this.isCurrent(seq)) return;
+					sleepSlot.empty();
+					if (!stale60 || stale60.notes.length === 0) {
+						sleepSlot.textContent = "沉睡提醒：近 60 天没有沉睡文档";
+					} else {
+						sleepSlot.appendText("沉睡提醒：");
+						for (const n of stale60.notes.slice(0, 2)) {
+							sleepSlot.appendText(` ${n.path}（${n.daysSince} 天）`);
+						}
+					}
+				} catch {
+					if (!this.isCurrent(seq)) return;
+					sleepSlot.empty();
+					sleepSlot.textContent = "沉睡提醒加载失败，请重试";
+					sleepBtn.disabled = false;
+					sleepBtn.textContent = "重试";
+					sleepSlot.appendChild(sleepBtn);
+				}
+			});
 
 			// ③ 本周回顾卡（无 AI 周报）：最近 7 天变更聚合 + 周环比 + 主要文档 + 类型构成
 			const allForWeek = [...prevChanges, ...monthAll];
@@ -1520,7 +1722,7 @@ export class ChangelogDashboardView extends ItemView {
 			onFileClick: (p) => this.openPath(p),
 			pathEvents,
 		});
-			weeklyCard = buildCard({ icon: "🗓️", title: "本周回顾", content: weeklyBody });
+			weeklyCard = buildCard({ icon: "calendar-days", title: "本周回顾", content: weeklyBody });
 		}
 
 		const topWeekday = this.topActiveWeekday(data.entries);
@@ -1569,7 +1771,7 @@ export class ChangelogDashboardView extends ItemView {
 				isCurMonth,
 			}),
 		});
-		const insightCard = buildCard({ icon: "📈", title: "本月小结", content: insightBody });
+		const insightCard = buildCard({ icon: "trending-up", title: "本月小结", content: insightBody });
 
 		// 变动文件趋势（本周 vs 上周）：取 [上月, 本月] 合并覆盖最近两个自然周
 		const trendData = gatherWeekTrendData([...prevChanges, ...monthAll], todayStr);
@@ -1664,7 +1866,7 @@ export class ChangelogDashboardView extends ItemView {
 			cls: "vc-cache-size",
 			text: cs ? `缓存 ${formatBytes(cs.totalBytes)}` : "缓存 —",
 		});
-		return buildCard({ icon: "📊", title: "指挥中心", content: headerBody });
+		return buildCard({ icon: "bar-chart-3", title: "指挥中心", content: headerBody });
 	}
 
 	private renderContribCard(d: DashDeps, yearDays: Map<string, number>): HTMLElement {
@@ -1698,7 +1900,7 @@ export class ChangelogDashboardView extends ItemView {
 		});
 		zoomBtn.addEventListener("click", () => this.openMonthZoom(month, yearDays, state.dayFilter));
 		const card = buildCard({
-			icon: "🗓️",
+			icon: "calendar-days",
 			title: "贡献日历",
 			content: heatBody,
 			actions: [contribActions],
@@ -1740,7 +1942,7 @@ export class ChangelogDashboardView extends ItemView {
 			goalWord > 0 ? goalWord / daysInSelMonth : undefined,
 		);
 		return buildCard({
-			icon: "📉",
+			icon: "trending-down",
 			title: "本月趋势",
 			content: trendBody,
 			actions: [trendToggle],
@@ -1773,32 +1975,16 @@ export class ChangelogDashboardView extends ItemView {
 			dailyActions.push(clear);
 		}
 		return buildCard({
-			icon: "📅",
+			icon: "calendar",
 			title: "日报表",
 			content: dailyBody,
 			actions: dailyActions,
 		});
 	}
 
-	private renderTopFilesCard(d: DashDeps): HTMLElement {
-		const { monthAll, pathEvents } = d;
-		const topBody = buildTopFiles(
-			monthAll,
-			(p) => this.openPath(p),
-			10,
-			pathEvents,
-			(p) => {
-				if (this.src) {
-					new FileHistoryModal(this.app, this.src, p, this.plugin.store).open();
-				}
-			},
-		);
-		return buildCard({ icon: "🏆", title: "最活跃文件 Top 10", content: topBody });
-	}
-
 	private async renderSixCard(month: string): Promise<HTMLElement> {
 		const sixBody = await this.buildTrend(month);
-		return buildCard({ icon: "📊", title: "近半年对比", content: sixBody });
+		return buildCard({ icon: "bar-chart-3", title: "近半年对比", content: sixBody });
 	}
 
 	/**
@@ -1817,12 +2003,12 @@ export class ChangelogDashboardView extends ItemView {
 		});
 		// 三个入口并排：跳转暂存区 / 直接看记录 / 上次之后续做增量（补齐「被移走」的感觉）
 		const row = body.createDiv({ cls: "vc-export-btns" });
-		const open = row.createEl("button", { cls: "vc-export-staging-btn", text: "📦 打开暂存区 →" });
+		const open = row.createEl("button", { cls: "vc-export-staging-btn", text: "打开暂存区 →" });
 		open.title = "打开「增量导出 · 暂存区」，那里有导出时间线、增量导出与按区间多格式导出";
 		open.addEventListener("click", () => {
 			void this.plugin.activateView(STAGING_VIEW_TYPE, "right").catch(() => {});
 		});
-		const rec = row.createEl("button", { cls: "vc-export-staging-btn", text: "📜 记录" });
+		const rec = row.createEl("button", { cls: "vc-export-staging-btn", text: "记录" });
 		rec.title = "查看最近导出记录（区间、产物路径、归档内文件清单）";
 		rec.addEventListener("click", () => {
 			new ExportRecordsModal(this.app, this.plugin.exportHistory.getAll()).open();
@@ -1839,7 +2025,7 @@ export class ChangelogDashboardView extends ItemView {
 				new m.ExportRangeModal(this.app, this.plugin, this.plugin.changeSource!, { from }).open(),
 			);
 		});
-		return buildCard({ icon: "📤", title: "导出", content: body });
+		return buildCard({ icon: "upload", title: "导出", content: body });
 	}
 
 	private async renderPublishCard(
@@ -1914,7 +2100,7 @@ export class ChangelogDashboardView extends ItemView {
 				const body =
 					`${head}\n\n提交信息：${msg}\n\n${list}${more}` +
 					(willPush
-						? `\n\n⚠️ 提交后还会**推送到远端**，远端会收到这批内容。`
+						? `\n\n注意：提交后还会**推送到远端**，远端会收到这批内容。`
 						: `\n\n（只提交到本地 git，不会上传）`);
 				return confirmAction(this.app, body, {
 					title: willPush ? "确认提交并推送" : "确认提交",
@@ -1923,7 +2109,7 @@ export class ChangelogDashboardView extends ItemView {
 				});
 			},
 		});
-		return buildCard({ icon: "🚀", title: "发布到 Git", content: publish });
+		return buildCard({ icon: "rocket", title: "发布到 Git", content: publish });
 	}
 
 	private renderReorgCard(month: string, events: ChangelogEvent[]): HTMLElement {
@@ -1969,10 +2155,12 @@ export class ChangelogDashboardView extends ItemView {
 	}
 
 	private cachedMonthEntries(m: string): Promise<DayEntry[]> {
-		const hit = this.monthCache.get(m);
+		// key 必须带 refreshSignal：否则刷新后贡献日历 / 趋势仍吃旧 Promise，永远不失效。
+		const key = `${m}|${this.plugin.store.getState().refreshSignal}`;
+		const hit = this.monthCache.get(key);
 		if (hit) return hit;
 		const p = this.src ? this.src.getMonthEntries(m) : Promise.resolve([] as DayEntry[]);
-		this.monthCache.set(m, p);
+		this.monthCache.set(key, p);
 		// LRU 近似：超出上限淘汰最早插入月份，避免内存无限增长（6.6）
 		if (this.monthCache.size > 64) {
 			const oldest = this.monthCache.keys().next().value;
@@ -2003,13 +2191,6 @@ export class ChangelogDashboardView extends ItemView {
 
 	// 导出重复判重（区间重叠 + 内容指纹）已抽到 `ui/export-dup.ts`：
 	// 「按区间导出」弹窗用它做「这些自上次导出未变」的预警（T7）；原看板里的私有副本已删除。
-
-	/** 显示确认弹窗，返回 Promise<boolean> */
-	private confirmAsync(title: string, desc: string): Promise<boolean> {
-		return new Promise<boolean>((resolve) => {
-			new ConfirmAsyncModal(this.app, title, desc, (ok) => resolve(ok)).open();
-		});
-	}
 
 	private openPath(path: string): void {
 		// 仓库外部绝对路径（自定义导出目录指向 vault 外）：用系统文件管理器打开，
@@ -2533,7 +2714,7 @@ export class ChangelogDashboardView extends ItemView {
 			`横轴：最后改动距今（天，显示范围 0–${Math.round(maxX)}） · ` +
 			`纵轴：记录到的版本数（0–${maxY}） · 空心点：未记录（版本数 0，可能是新文件或长期未改）`;
 		wrap.appendChild(note);
-		return buildCard({ icon: "🧭", title: "库健康 · 文件冷区", content: wrap, cls: "vc-card-noclip" });
+		return buildCard({ icon: "compass", title: "库健康 · 文件冷区", content: wrap, cls: "vc-card-noclip" });
 	}
 
 	/** R-A：归档一个冷文件。底层复用 applyOrganize，写 audit-log 且可被「撤销整理」还原。 */
@@ -2608,7 +2789,7 @@ export class ChangelogDashboardView extends ItemView {
 			if (
 				!(await confirmAction(
 					this.app,
-					"清理本地缓存？\n\n将删除不再被引用的孤立快照，并回收「从未改动」文件的冗余基线。\n✅ 有编辑历史的文件快照不受影响；\n⚠️ 之后可能需要重新扫描建立基线。",
+					"清理本地缓存？\n\n将删除不再被引用的孤立快照，并回收「从未改动」文件的冗余基线。\n说明：有编辑历史的文件快照不受影响；之后可能需要重新扫描建立基线。",
 					{ confirmText: "收缩缓存", cancelText: "取消" },
 				))
 			)
@@ -2640,7 +2821,7 @@ export class ChangelogDashboardView extends ItemView {
 			this.suspected = undefined;
 			await this.runDetection();
 		});
-		return buildCard({ icon: "🎛️", title: "指挥中心 · 本地动作", content: bar });
+		return buildCard({ icon: "sliders-horizontal", title: "指挥中心 · 本地动作", content: bar });
 	}
 
 	// ==================== B·收件箱 ====================
@@ -2667,6 +2848,7 @@ export class ChangelogDashboardView extends ItemView {
 		goalWord: number;
 		netWords: number;
 		entries: DayEntry[];
+		monthAll: FileChange[];
 		todayISO: string;
 	}): Promise<HTMLElement> {
 		const st = this.plugin.settings;
@@ -2689,7 +2871,7 @@ export class ChangelogDashboardView extends ItemView {
 		if (args.suspected.length > 0 && !dismissed.has("suspect")) {
 			items.push({
 				key: "suspect",
-				icon: "🔀",
+				icon: "shuffle",
 				title: `疑似重组 / 拆分 ${args.suspected.length} 处`,
 				desc: "自动检测发现内容高度相似的文档，可能发生了笔记重组，建议确认。",
 				actLabel: "去查看",
@@ -2711,7 +2893,7 @@ export class ChangelogDashboardView extends ItemView {
 			if (days >= RECORD_STALE_DAYS && !dismissed.has("stale-record")) {
 				items.push({
 					key: "stale-record",
-					icon: "🕒",
+					icon: "clock",
 					title: `已 ${days} 天未记录版本`,
 					desc: "近期没有打过快照。点「记录版本」把当前全库状态固化，避免丢失可回溯点。",
 					actLabel: "记录版本",
@@ -2730,7 +2912,7 @@ export class ChangelogDashboardView extends ItemView {
 			if (dismissed.has(key)) continue;
 			items.push({
 				key,
-				icon: "🗑️",
+				icon: "trash-2",
 				title: `《${(m.path.split("/").pop() ?? m.path).replace(/\.md$/i, "")}》疑似大删`,
 				desc: `今日净减 ${fmtCount(m.lost)} 字，若非有意请查看版本历史或恢复快照。`,
 				actLabel: "看历史",
@@ -2751,7 +2933,7 @@ export class ChangelogDashboardView extends ItemView {
 		) {
 			items.push({
 				key: "goal-lag",
-				icon: "🎯",
+				icon: "target",
 				title: `本月目标进度 ${args.goalPct}%`,
 				desc: `距月底不远，字数目标还差 ${fmtCount(Math.max(0, args.goalWord - args.netWords))} 字。`,
 				actLabel: "知道了",
@@ -2767,7 +2949,7 @@ export class ChangelogDashboardView extends ItemView {
 		) {
 			items.push({
 				key: "cache-big",
-				icon: "💾",
+				icon: "save",
 				title: `本地缓存偏大（${formatBytes(args.cache.totalBytes)}）`,
 				desc: "快照累积较多，点「收缩缓存」清理孤立快照以释放空间。",
 			actLabel: "收缩缓存",
@@ -2775,7 +2957,7 @@ export class ChangelogDashboardView extends ItemView {
 				if (
 					!(await confirmAction(
 						this.app,
-						"清理本地缓存？\n\n将删除不再被引用的孤立快照，并回收「从未改动」文件的冗余基线。\n✅ 有编辑历史的文件快照不受影响。",
+						"清理本地缓存？\n\n将删除不再被引用的孤立快照，并回收「从未改动」文件的冗余基线。\n说明：有编辑历史的文件快照不受影响。",
 						{ confirmText: "收缩缓存", cancelText: "取消" },
 					))
 				)
@@ -2799,7 +2981,7 @@ export class ChangelogDashboardView extends ItemView {
 			if (res && res.notes.length > 0 && !dismissed.has("stale-notes")) {
 					items.push({
 						key: "stale-notes",
-						icon: "🧊",
+						icon: "snowflake",
 						title: `${res.notes.length} 个笔记已 ${threshold} 天未改动`,
 						desc: "可能存在长期未整理的笔记，点「查看」可逐一打开或归档。",
 						actLabel: "查看",
@@ -2824,7 +3006,7 @@ export class ChangelogDashboardView extends ItemView {
 				if (pending > 0) {
 					items.push({
 						key: "capture-inbox",
-						icon: "📥",
+						icon: "download",
 						title: `${pending} 篇笔记待分流`,
 						desc: `收件箱里有 ${pending} 篇笔记还没归档，可预览分类建议或手动归位。`,
 						actLabel: "去处理",
@@ -2845,7 +3027,7 @@ export class ChangelogDashboardView extends ItemView {
 		// 8. R-A 冷文件：创建够久且从未被记录版本，可移进归档区（复用冷热数据的 30s 缓存）。
 		if (!dismissed.has("cold-file")) {
 			try {
-				const hc = await this.hotColdPromise;
+				const hc = await this.ensureHotCold(this.src, args.monthAll);
 				const zombies = (hc?.files ?? []).filter((f) => {
 					if (f.changeCount > 0 || f.lastVersionDate) return false;
 					const tf = this.app.vault.getAbstractFileByPath(f.path);
@@ -2855,7 +3037,7 @@ export class ChangelogDashboardView extends ItemView {
 					const folder = (this.plugin.settings.coldArchiveFolder || "归档").trim();
 					items.push({
 						key: "cold-file",
-						icon: "🧊",
+						icon: "snowflake",
 						title: `${zombies.length} 个文件长期未改动，可归档`,
 						desc: `创建超过 30 天且从无版本记录。可逐条移进「${folder}」，随时用「撤销整理」还原。`,
 						actLabel: "去看",
@@ -2878,7 +3060,7 @@ export class ChangelogDashboardView extends ItemView {
 		if (this.inboxBadgeEl) {
 			const critical = items.some((i) => i.key.startsWith("massdel:"));
 			this.inboxBadgeEl.textContent =
-				items.length === 0 ? "无待处理" : `${critical ? "⚠ " : ""}待处理 ${items.length}`;
+				items.length === 0 ? "无待处理" : `${critical ? "! " : ""}待处理 ${items.length}`;
 			this.inboxBadgeEl.title =
 				items.length === 0
 					? "本地提醒收件箱 · 暂无待处理"
@@ -2909,7 +3091,7 @@ export class ChangelogDashboardView extends ItemView {
 		}
 		for (const it of items) {
 			const row = wrap.createDiv({ cls: "vc-inbox-item" });
-			row.createSpan({ cls: "vc-inbox-ico", text: it.icon });
+			row.createSpan({ cls: "vc-inbox-ico" }); setEmojiIcon(row.lastElementChild as HTMLElement, it.icon);
 			const mid = row.createDiv({ cls: "vc-inbox-mid" });
 			mid.createDiv({ cls: "vc-inbox-title", text: it.title });
 			mid.createDiv({ cls: "vc-inbox-desc", text: it.desc });
@@ -2930,7 +3112,7 @@ export class ChangelogDashboardView extends ItemView {
 			ignoreBtn.addEventListener("click", () => this.dismissKey(it.key));
 		}
 		const card = buildCard({
-			icon: "📥",
+			icon: "download",
 			title: `本地提醒收件箱（${items.length}）`,
 			content: wrap,
 		});
@@ -3010,7 +3192,7 @@ export class ChangelogDashboardView extends ItemView {
 				row.createDiv({ cls: "vc-stale-card-meta", text: `${n.daysSince} 天前` });
 			}
 		} else {
-			body.createSpan({ cls: "vc-muted", text: "🎉 没有陈旧笔记，保持节奏！" });
+			body.createSpan({ cls: "vc-muted", text: "没有陈旧笔记，保持节奏。" });
 		}
 		const checkBtn = document.createElement("button");
 		checkBtn.className = "vc-tool-btn";
@@ -3020,7 +3202,7 @@ export class ChangelogDashboardView extends ItemView {
 			new StaleNotesModal(this.app, this.src, threshold).open();
 		});
 		return buildCard({
-			icon: "🕸️",
+			icon: "network",
 			title: "陈旧笔记",
 			content: body,
 			actions: [checkBtn],
@@ -3068,6 +3250,11 @@ export class ChangelogDashboardView extends ItemView {
 		});
 		wrap.appendChild(body);
 
+		const startBtn = document.createElement("button");
+		startBtn.className = "vc-tool-btn";
+		startBtn.textContent = "开始检测";
+		startBtn.addEventListener("click", () => rescan());
+
 		const scanBtn = document.createElement("button");
 		scanBtn.className = "vc-tool-btn";
 		scanBtn.textContent = "检测全部";
@@ -3082,10 +3269,10 @@ export class ChangelogDashboardView extends ItemView {
 			}).open();
 		});
 		const card = buildCard({
-			icon: "📑",
+			icon: "file-text",
 			title: "重复文件",
 			content: wrap,
-			actions: [scanBtn],
+			actions: [startBtn, scanBtn],
 		});
 
 		// 命中 30s 缓存则直接同步填，无需异步
@@ -3095,8 +3282,16 @@ export class ChangelogDashboardView extends ItemView {
 			return card;
 		}
 
-		// 否则先显示检测中，后台跑 —— 且延后到首屏之后：
-		// detectDuplicates 是 O(n²) 全库比对，立刻开跑会与首屏抢主线程（2026-09-29 卡顿修复）。
+		if (!this.plugin.settings.dupAutoScan) {
+			body.empty();
+			body.createDiv({
+				cls: "vc-dup-clean vc-muted",
+				text: "未开启自动扫描：命中缓存则显示结果，否则点「开始检测」再跑全库比对。",
+			});
+			return card;
+		}
+
+		// 仅设置开启时，才延后到首屏之后自动跑一次。
 		body.empty();
 		body.createDiv({ cls: "vc-dup-clean vc-muted", text: "正在扫描重复文件…" });
 		window.setTimeout(() => {
@@ -3143,7 +3338,7 @@ export class ChangelogDashboardView extends ItemView {
 		if (clusters.length === 0) {
 			body.createDiv({
 				cls: "vc-dup-clean",
-				text: "🎉 未检测到重复或高度相似的笔记",
+				text: "未检测到重复或高度相似的笔记",
 			});
 			return;
 		}
@@ -3193,7 +3388,7 @@ export class ChangelogDashboardView extends ItemView {
 			const names = c.items
 				.map((it) => {
 					const base = it.path.split("/").pop() ?? it.path;
-					return it.ghost ? `👻 ${base}` : base;
+					return it.ghost ? `${base}（已删除）` : base;
 				})
 				.join(" · ");
 			row.createSpan({ cls: "vc-dup-mini-names", text: names });
@@ -3226,7 +3421,7 @@ export class ChangelogDashboardView extends ItemView {
 			bar.style.width = `${Math.max(4, (count / max) * 100)}%`;
 			row.createDiv({ cls: "vc-folder-act-count", text: String(count) });
 		}
-		return buildCard({ icon: "📂", title: "活跃文件夹 Top", content: body });
+		return buildCard({ icon: "folder-open", title: "活跃文件夹 Top", content: body });
 	}
 
 	/** ②-d-3 高产日榜卡：产出排行领域（本月按净字数排前 5 天）。 */
@@ -3253,7 +3448,7 @@ export class ChangelogDashboardView extends ItemView {
 				text: "+" + fmtCount(words),
 			});
 		}
-		return buildCard({ icon: "🏆", title: "高产日榜（本月净字数）", content: body });
+		return buildCard({ icon: "trophy", title: "高产日榜（本月净字数）", content: body });
 	}
 
 	/** 变动幅度分布：本月变更按净字数幅度分 4 段（±300 字阈值），按文件数统计，移动端友好的文字+数字卡片。 */
@@ -3464,44 +3659,6 @@ class FileListModal extends ModalShell {
 	}
 }
 
-/** 通用确认弹窗（异步）：统一 ModalShell 标题栏 + 反色描述卡 + 底栏按钮。替代裸 new Modal。 */
-class ConfirmAsyncModal extends ModalShell {
-	constructor(
-		app: App,
-		private titleText: string,
-		private descText: string,
-		private onResolve: (ok: boolean) => void,
-	) {
-		super(app);
-	}
-
-	onOpen(): void {
-		const contentEl = this.buildShell(this.titleText, "alert-triangle");
-		contentEl.addClass("vc-confirm-modal");
-		contentEl.createDiv({ cls: "vc-confirm-desc", text: this.descText });
-
-		const cancel = document.createElement("button");
-		cancel.textContent = "取消";
-		cancel.className = "vc-confirm-cancel";
-		cancel.addEventListener("click", () => {
-			this.close();
-			this.onResolve(false);
-		});
-
-		const ok = document.createElement("button");
-		ok.textContent = "继续导出";
-		ok.className = "vc-confirm-ok";
-		ok.addEventListener("click", () => {
-			this.close();
-			this.onResolve(true);
-		});
-
-		this.footEl.addClass("vc-confirm-btns");
-		this.footEl.appendChild(cancel);
-		this.footEl.appendChild(ok);
-	}
-}
-
 /** 贡献日历放大弹窗：统一 ModalShell 标题栏，主体放放大的贡献日历。替代裸 new Modal。 */
 class MonthZoomModal extends ModalShell {
 	constructor(
@@ -3544,7 +3701,7 @@ class FolderChangesModal extends ModalShell {
 	}
 
 	onOpen(): void {
-		const contentEl = this.buildShell(`📁 ${this.folder} · ${this.month} 变动`, "folder");
+		const contentEl = this.buildShell(`${this.folder} · ${this.month} 变动`, "folder");
 		contentEl.addClass("vc-folder-changes-modal");
 
 		contentEl.createDiv({
@@ -3554,7 +3711,7 @@ class FolderChangesModal extends ModalShell {
 
 		if (this.changes.length === 0) {
 			contentEl.appendChild(
-				buildEmptyState({ icon: "folder-open", text: "本月该文件夹无变动记录" }),
+				buildEmptyState({ icon: "folder-open", text: "本月该文件夹无变动记录", sub: "这个文件夹本月没有改动；切换月份或选其它文件夹看。" }),
 			);
 			return;
 		}
@@ -3568,7 +3725,7 @@ class FolderChangesModal extends ModalShell {
 			const row = list.createDiv({ cls: "vc-fcm-row" });
 			const name = c.path.split("/").pop() ?? c.path;
 			const statusIcon =
-				c.status === "added" ? "➕" : c.status === "deleted" ? "➖" : "✏️";
+				c.status === "added" ? "新增" : c.status === "deleted" ? "删除" : "修改";
 			row.createSpan({ cls: "vc-fcm-status", text: statusIcon });
 			const info = row.createDiv({ cls: "vc-fcm-info" });
 			info.createDiv({ cls: "vc-fcm-name", text: name });

@@ -19,6 +19,7 @@ import { buildCard } from "../ui/components";
 import { buildEmptyState } from "../ui/empty-state";
 import { confirmAction } from "../ui/confirm";
 import { swallow } from '../core/swallow'
+import { normalizeDateKey } from "../utils/date";
 
 export const READING_PROFILE_VIEW_TYPE = "vault-changelog-reading-profile";
 
@@ -257,7 +258,7 @@ export class ReadingProfileView extends ItemView {
 			}
 			const topCard = buildCard({
 				icon: "sliders-horizontal",
-				title: "筛选与数据",
+				title: "筛选与数据", sub: "按状态与优先级切分，右上角是当前范围的篇数",
 				content: this.buildFilterBar(recs),
 				actions: topActions,
 			});
@@ -266,12 +267,12 @@ export class ReadingProfileView extends ItemView {
 			this.appendDateFixBanner(topCard, recs);
 			return topCard;
 		});
-		cards.push(() => buildCard({ icon: "layout-grid", title: "阅读概览", content: this.buildOverview(recs, filtered) }));
-		cards.push(() => buildCard({ icon: "git-branch", title: "阅读转化漏斗", content: this.buildFunnel(recs) }));
+		cards.push(() => buildCard({ icon: "layout-grid", title: "阅读概览", sub: "核心数据概览，了解你的阅读全貌", content: this.buildOverview(recs, filtered) }));
+		cards.push(() => buildCard({ icon: "git-branch", title: "阅读转化漏斗", sub: "从接触到完成，看见你的阅读转化路径", content: this.buildFunnel(recs) }));
 		cards.push(() =>
 			buildCard({
 				icon: "book-copy",
-				title: "借阅台账",
+				title: "借阅台账", sub: "记录你的阅读旅程",
 				content: this.buildLedger(filtered),
 				actions: [
 					this.linkButton("打开书架视图", () => {
@@ -280,13 +281,13 @@ export class ReadingProfileView extends ItemView {
 				],
 			}),
 		);
-		cards.push(() => buildCard({ icon: "tags", title: "已读标签偏好", content: this.buildTagPref(filtered) }));
-		cards.push(() => buildCard({ icon: "trending-up", title: "效率分排行（在读）", content: this.buildEfficiencyRank(filtered) }));
-		cards.push(() => buildCard({ icon: "calendar-range", title: "阅读节奏（近 6 月）", content: this.buildRhythm(recs) }));
-		cards.push(() => buildCard({ icon: "flame", title: "连续阅读习惯", content: this.buildStreak(recs) }));
-		cards.push(() => buildCard({ icon: "bar-chart-3", title: "标签 × 效率分", content: this.buildTagEfficiency(filtered) }));
-		cards.push(() => buildCard({ icon: "alarm-clock", title: "超期提醒", content: this.buildOverdue(filtered) }));
-		cards.push(() => buildCard({ icon: "hourglass", title: "久借 / 弃读分析", content: this.buildStalled(filtered) }));
+		cards.push(() => buildCard({ icon: "tags", title: "已读标签偏好", sub: "读完之后，你最常落在哪些主题上", content: this.buildTagPref(filtered) }));
+		cards.push(() => buildCard({ icon: "trending-up", title: "效率分排行（在读）", sub: "在读笔记里，谁读得最透", content: this.buildEfficiencyRank(filtered) }));
+		cards.push(() => buildCard({ icon: "calendar-range", title: "阅读节奏（近 6 月）", sub: "开始与完成的对比，看见你的阅读节奏", content: this.buildRhythm(recs) }));
+		cards.push(() => buildCard({ icon: "flame", title: "连续阅读习惯", sub: "坚持阅读，遇见更好的自己", content: this.buildStreak(recs) }));
+		cards.push(() => buildCard({ icon: "bar-chart-3", title: "标签 × 效率分", sub: "哪些主题读得又快又透", content: this.buildTagEfficiency(filtered) }));
+		cards.push(() => buildCard({ icon: "alarm-clock", title: "超期提醒", sub: "已过预计完成日、仍未读完的", content: this.buildOverdue(filtered) }));
+		cards.push(() => buildCard({ icon: "hourglass", title: "久借 / 弃读分析", sub: "借了很久没动静的，值得清理一次", content: this.buildStalled(filtered) }));
 		this.flushCards(profile, cards, token);
 		// 标记已渲染：下次渲染即为「非首次」，新建卡片不再播放入场动画
 		this.firstRendered = true;
@@ -324,7 +325,8 @@ export class ReadingProfileView extends ItemView {
 		const bar = document.createElement("div");
 		bar.className = "vc-rp-filterbar";
 
-		// 状态分段
+		// 状态分段（A4：加组标签，两组同屏时看得出各管什么）
+		const statusLbl = bar.createSpan({ cls: "vc-rp-seg-label", text: "状态" });
 		const seg = document.createElement("div");
 		seg.className = "vc-rp-seg";
 		const statusOpts: { label: string; val: StatusFilter }[] = [
@@ -344,7 +346,8 @@ export class ReadingProfileView extends ItemView {
 		}
 		bar.appendChild(seg);
 
-		// 优先级分段
+		// 优先级分段（A4：组标签）
+		const prioLbl = bar.createSpan({ cls: "vc-rp-seg-label", text: "优先级" });
 		const prio = document.createElement("div");
 		prio.className = "vc-rp-seg vc-rp-seg-prio";
 		const prioOpts: { label: string; val: PriorityFilter }[] = [
@@ -365,7 +368,12 @@ export class ReadingProfileView extends ItemView {
 
 		// 清除筛选
 		if (this.statusFilter || this.priorityFilter) {
-			const clear = bar.createEl("button", { cls: "vc-rp-clear", text: "✕ 清除" });
+			const clear = bar.createEl("button", {
+				cls: "vc-rp-clear",
+				attr: { "aria-label": "清除筛选", title: "清除筛选" },
+			});
+			setIcon(clear.createSpan({ cls: "vc-rp-clear-ico" }), "x");
+			clear.createSpan({ text: "清除" });
 			clear.addEventListener("click", () => {
 				this.statusFilter = null;
 				this.priorityFilter = null;
@@ -402,18 +410,23 @@ export class ReadingProfileView extends ItemView {
 		}
 		const finished = recs.filter((r) => r.status === "已读" && r.dates.done).length;
 
-		const stat = (val: string, lbl: string, cls = "") => {
+		// 2026-12-05（p5 定稿档）：每格「图标 + 标签」一行、数字一行；
+		// 六格同构后靠图标定位，颜色只作辅助（原有 is-done/is-reading/is-unread 类保留）。
+		const stat = (val: string, lbl: string, icon: string, cls = "") => {
 			const el = wrap.createDiv({ cls: "vc-rp-stat" + (cls ? " " + cls : "") });
+			const head = el.createDiv({ cls: "vc-rp-stat-head" });
+			const ico = head.createSpan({ cls: "vc-rp-stat-ico" });
+			setIcon(ico, icon);
+			head.createSpan({ cls: "vc-rp-stat-lbl", text: lbl });
 			el.createDiv({ cls: "vc-rp-stat-val", text: val });
-			el.createDiv({ cls: "vc-rp-stat-lbl", text: lbl });
 			return el;
 		};
-		stat(String(total), "笔记总数");
-		stat(String(read), "已读", "is-done");
-		stat(String(reading), "在读", "is-reading");
-		stat(String(unread), "未读", "is-unread");
-		stat(avgEff ? fmtEff(avgEff) : "—", "平均效率分");
-		stat(String(finished), "累计读完");
+		stat(String(total), "笔记总数", "layers");
+		stat(String(read), "已读", "check-circle-2", "is-done");
+		stat(String(reading), "在读", "book-open", "is-reading");
+		stat(String(unread), "未读", "book", "is-unread");
+		stat(avgEff ? fmtEff(avgEff) : "—", "平均效率分", "gauge");
+		stat(String(finished), "累计读完", "trophy");
 
 		if (this.statusFilter || this.priorityFilter) {
 			const note = wrap.createDiv({ cls: "vc-rp-stat-note" });
@@ -666,11 +679,13 @@ export class ReadingProfileView extends ItemView {
 		const wrap = document.createElement("div");
 		wrap.className = "vc-rp-streak";
 		// 有开始日期的日期集合 → 计算连续天数
+		// BUG-08：日期写法可能是 YYYY-MM-DD / YYYY/MM/DD / ISO 时间戳 / 带时区偏移，
+		// 原来 slice(0,10) 只认第一种，其余静默对不上 → 连续天数恒为 0。统一归一化。
 		const startSet = new Set(
-			recs.filter((r) => r.dates.start).map((r) => r.dates.start!.slice(0, 10)),
+			recs.map((r) => normalizeDateKey(r.dates.start)).filter(Boolean),
 		);
 		const doneSet = new Set(
-			recs.filter((r) => r.dates.done).map((r) => r.dates.done!.slice(0, 10)),
+			recs.map((r) => normalizeDateKey(r.dates.done)).filter(Boolean),
 		);
 		const activeSet = new Set([...startSet, ...doneSet]);
 

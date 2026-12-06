@@ -149,7 +149,7 @@ export class RuleEditorModal extends ModalShell {
 
 		if (this.error) {
 			const err = body.createDiv();
-			err.textContent = "⚠ " + this.error;
+			err.textContent = this.error;
 			err.style.setProperty("margin-top", "10px");
 			err.style.setProperty("padding", "8px 10px");
 			err.style.setProperty("border-radius", "8px", "important");

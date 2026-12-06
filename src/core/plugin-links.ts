@@ -57,6 +57,13 @@ export const PLUGIN_LINK_LABEL: Record<PluginLinkKind, string> = {
 export const HIGHLIGHT_PLUGIN_ID = "obsidian-highlight-blocks";
 export const OUTLINE_PLUGIN_ID = "heading-duplicate-detector";
 
+/** VC-R8：统一的「插件已启用」判定（唯一权威）。
+ * 用 plugins[id]（活跃实例）而非 manifests[id]（仅安装）——「已装未启用」必须当未启用来处理，
+ * 否则中枢显示「去安装」、卡片工作台却显示「点我加载」，同一插件两种说法。 */
+export function isPluginEnabled(app: any, id: string): boolean {
+	return !!(app as any)?.plugins?.plugins?.[id];
+}
+
 /** 取插件私有目录：优先 `app.plugins.manifests[id].dir`（移动端/自定义配置目录下也准），退回默认路径。 */
 export function pluginDir(
 	app: {

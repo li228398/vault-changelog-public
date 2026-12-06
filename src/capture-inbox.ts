@@ -17,6 +17,7 @@
 import { App, TFile, Notice, normalizePath, Modal, Setting } from "obsidian";
 import type VaultChangelog from "./main";
 import { FolderInputSuggest } from "./ui/folder-suggest";
+import { ModalShell } from "./ui/modal-shell";
 
 // ─────────────────────────── 设置 ───────────────────────────
 
@@ -364,7 +365,7 @@ export async function createInCaptureBox(
 }
 
 /** 轻量标题输入弹窗。纯输入用途，提交后立即关闭由调用方打开文件。 */
-export class CaptureTitleModal extends Modal {
+export class CaptureTitleModal extends ModalShell {
 	private title = "";
 
 	constructor(
@@ -376,10 +377,9 @@ export class CaptureTitleModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.empty();
-		contentEl.createEl("h3", { text: "新建收件箱文档" });
-		contentEl.createEl("p", { text: this.hint });
+		// P2（2026-12-05）：裸 Modal 收进外壳，标题与按钮归位
+		const contentEl = this.buildShell("新建收件箱文档", "inbox", { size: "sm" });
+		contentEl.createEl("p", { cls: "vc-ci-hint", text: this.hint });
 
 		new Setting(contentEl)
 			.setName("标题后缀")
@@ -394,11 +394,9 @@ export class CaptureTitleModal extends Modal {
 				window.setTimeout(() => t.inputEl.focus(), 30);
 			});
 
-		new Setting(contentEl)
-			.addButton((b) => b.setButtonText("取消").onClick(() => this.close()))
-			.addButton((b) =>
-				b.setButtonText("创建").setCta().onClick(() => this.submit()),
-			);
+		this.footEl.createEl("button", { text: "取消" }).addEventListener("click", () => this.close());
+		const ok = this.footEl.createEl("button", { text: "创建", cls: "mod-cta" });
+		ok.addEventListener("click", () => this.submit());
 	}
 
 	onClose(): void {
@@ -417,7 +415,7 @@ export class CaptureTitleModal extends Modal {
  * 纯输入用途：选完立即关闭由调用方完成移动，不涉及打开任何笔记
  * （用户反馈：会打开文件的界面必须是视图而非弹窗，此处不开文件，故弹窗无妨）。
  */
-export class MoveToFolderModal extends Modal {
+export class MoveToFolderModal extends ModalShell {
 	private folder = "";
 
 	constructor(
@@ -429,10 +427,9 @@ export class MoveToFolderModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.empty();
-		contentEl.createEl("h3", { text: "送到指定文件夹" });
-		contentEl.createEl("p", { text: this.hint });
+		// P2（2026-12-05）：裸 Modal 收进外壳
+		const contentEl = this.buildShell("送到指定文件夹", "folder-input", { size: "sm" });
+		contentEl.createEl("p", { cls: "vc-ci-hint", text: this.hint });
 
 		new Setting(contentEl)
 			.setName("目标文件夹")
@@ -456,9 +453,9 @@ export class MoveToFolderModal extends Modal {
 				window.setTimeout(() => t.inputEl.focus(), 30);
 			});
 
-		new Setting(contentEl)
-			.addButton((b) => b.setButtonText("取消").onClick(() => this.close()))
-			.addButton((b) => b.setButtonText("移动").setCta().onClick(() => this.submit()));
+		this.footEl.createEl("button", { text: "取消" }).addEventListener("click", () => this.close());
+		const ok = this.footEl.createEl("button", { text: "移动", cls: "mod-cta" });
+		ok.addEventListener("click", () => this.submit());
 	}
 
 	onClose(): void {

@@ -72,6 +72,7 @@ import {
 	EXPLORER_VIEW_TYPE,
 } from "./views/changelog-explorer-view";
 import { BookshelfView, BOOKSHELF_VIEW_TYPE } from "./views/bookshelf-view";
+import { HOME_VIEW_TYPE } from "./views/registry-constants";
 import { ReadingProfileView, READING_PROFILE_VIEW_TYPE } from "./views/reading-profile-view";
 import { CalendarView, CALENDAR_VIEW_TYPE } from "./views/calendar-view";
 import { ReadingCalendarView, READING_CALENDAR_VIEW_TYPE } from "./views/reading-calendar-view";
@@ -153,6 +154,7 @@ import { createInCaptureBox } from "./capture-inbox";
 import { registerCaptureRouting } from "./capture-route";
 import { registerEmptyTabInboxButton } from "./ui/empty-tab-inbox-button";
 import { registerViews } from "./views/registry";
+import { REGISTERED_VIEW_TYPES } from "./views/registry";
 import { ExplorerWordScanner } from "./core/explorer-wordcount";
 import { ExplorerEnhance } from "./ui/file-explorer-enhance";
 import { UsageTracker } from "./core/usage-tracker";
@@ -304,6 +306,20 @@ export default class VaultChangelog extends Plugin {
 	linter!: LinterManager;
 	/** 上一次排版整理的整篇原文快照（规则会改正文，故撤销必须存整篇而不是只存属性）。 */
 	lastLintUndo: LintUndoRecord | null = null;
+
+	/** 启动落点：延迟一会儿等布局稳定，避免和恢复布局打架；只在新标签开，不动用户现有标签。 */
+	private openHomeOnStartup(): void {
+		window.setTimeout(() => {
+			try {
+				const ws = this.app.workspace;
+				if (ws.getLeavesOfType(HOME_VIEW_TYPE).length > 0) return;
+				const leaf = ws.getLeaf("tab");
+				void leaf.setViewState({ type: HOME_VIEW_TYPE, active: true });
+			} catch (e) {
+				swallow("main:open-home-on-startup", e);
+			}
+		}, 900);
+	}
 
 	async onload(): Promise<void> {
 		// R1-c3：所有视图头部卡的 ⋯ 共用的模态页入口（一次注册，不用 10 个视图各写一份）。
@@ -477,6 +493,8 @@ export default class VaultChangelog extends Plugin {
 			this.migrateMainViewsOutOfSidebar();
 			// 原生文件浏览器增强：布局就绪后再启用（此时文件已全加载，统计才完整）
 			if (this.settings.explorerEnhance) this.enableExplorerEnhance();
+			// 首页落点（D3，2026-12-05 拍板）：默认关；开启时新标签打开首页，已有则不重复。
+			if (this.settings.homeOpenOnStartup) this.openHomeOnStartup();
 		});
 
 		// 优质交互细节：移动端点击交互元素触发轻量触觉反馈（仅支持 vibrate 的设备，
@@ -1932,6 +1950,35 @@ export default class VaultChangelog extends Plugin {
 	}
 
 	/**
+	 * 打开书架并预设筛选（P1-2，2026-12-05）：首页「未读有块」下钻入口。
+	 * 书架已开就复用当前标签，没有才新拉一个；找不到实例就只打开书架，不报错。
+	 */
+	public async openBookshelfWithFilter(preset: {
+		read?: "all" | "未读" | "在读" | "已读" | "优先";
+		hasBlock?: boolean;
+	}): Promise<void> {
+		let view: BookshelfView | null = null;
+		try {
+			const leaves = this.app.workspace.getLeavesOfType(BOOKSHELF_VIEW_TYPE);
+			const first = leaves[0]?.view;
+			if (first instanceof BookshelfView) view = first;
+		} catch (e) {
+			swallow('main:bookshelf-preset-find', e)
+		}
+		if (!view) {
+			await this.activateView(BOOKSHELF_VIEW_TYPE);
+			const leaves = this.app.workspace.getLeavesOfType(BOOKSHELF_VIEW_TYPE);
+			const first = leaves[0]?.view;
+			if (first instanceof BookshelfView) view = first;
+		}
+		try {
+			view?.applyFilterPreset(preset);
+		} catch (e) {
+			swallow('main:bookshelf-preset-apply', e)
+		}
+	}
+
+	/**
 	 * 移动端清理：把被错误落到主区域的侧栏视图（变动浏览器 / 变动面板）移回对应抽屉。
 	 * 桌面端持久化布局在移动端还原时，自定义侧栏视图常被错误塞进主区域标签页，
 	 * 导致「两个侧栏视图都变成主视图标签页、看板视图找不到」。此处只移除错位的 leaf，
@@ -2091,7 +2138,7 @@ export default class VaultChangelog extends Plugin {
 					// 编年史：挂在这里而非后端内部，保证 Git 与 Snapshot 两条链路都记得到
 					if (f instanceof TFile) chronicle.fileCreated(f.path);
 					this.git?.invalidateCache();
-					this.store.refresh();
+					this.refreshStoreIfNote(f);
 				}),
 			);
 			// 粘贴收录：从别处复制一大段含多个大纲标题的文本粘进文档时，按标题自动建条目
@@ -2128,7 +2175,7 @@ export default class VaultChangelog extends Plugin {
 					// 「退出笔记时整理」模式走 onActiveLeafChange，这里不触发，避免打断打字。
 					if (f instanceof TFile) this.linter?.onModify(f);
 					this.git?.invalidateCache();
-					this.store.refresh();
+					this.refreshStoreIfNote(f);
 				}),
 			);
 			this.registerEvent(
@@ -2145,7 +2192,7 @@ export default class VaultChangelog extends Plugin {
 						void this.fragIndex.refreshPath(f.path).then(() => notifyFragBadge(this));
 					}
 					this.git?.invalidateCache();
-					this.store.refresh();
+					this.refreshStoreIfNote(f);
 				}),
 			);
 			this.registerEvent(
@@ -2176,7 +2223,7 @@ export default class VaultChangelog extends Plugin {
 						void this.autoRenumberOnMove(f);
 					}
 					this.git?.invalidateCache();
-					this.store.refresh();
+					this.refreshStoreIfNote(f);
 				}),
 			);
 		});
@@ -2567,12 +2614,20 @@ export default class VaultChangelog extends Plugin {
 	}
 
 	/** 全局错误捕获：旁路写入错误日志面板，不阻塞原有逻辑。 */
+	/**
+	 * 只有笔记内容变化才广播 store（01-5 收窄触发源）：
+	 * 图片 / PDF / .obsidian 配置等非 md 文件的增删改不影响标签树、知识地图等订阅视图，
+	 * 之前一律 refresh() 会让它们每秒级空转重画。
+	 */
+	private refreshStoreIfNote(f: TAbstractFile): void {
+		if (f instanceof TFile && f.extension === "md") this.store.refresh();
+	}
 	private globalCleanup: Array<() => void> = [];
 	private registerGlobalErrorCapture(): void {
 		// 1. console.error / console.warn 旁路记录（保存原引用，onunload 还原，避免劫持其他插件/内核日志）
 		const origErr = console.error.bind(console);
 		const origWarn = console.warn.bind(console);
-		console.error = (...args: unknown[]) => {
+		const hookedErr = (...args: unknown[]) => {
 			try {
 				const msg = args.map(a =>
 					typeof a === "string" ? a : (a instanceof Error ? `${a.message}\n${a.stack}` : JSON.stringify(a))
@@ -2582,10 +2637,10 @@ export default class VaultChangelog extends Plugin {
 			  /* 日志失败绝不影响业务 */
 			  swallow('main:silent', e)
 			}
-			// DEBUG 关闭时静默（仅进面板、不刷终端）；开启时回退到原始 console
-			if (getDebug()) origErr(...args);
+			// 一律转发：静默只作用于"是否写本插件面板"，不吞掉其它插件打到控制台的报错（X-1）
+			origErr(...args);
 		};
-		console.warn = (...args: unknown[]) => {
+		const hookedWarn = (...args: unknown[]) => {
 			try {
 				const msg = args.map(a =>
 					typeof a === "string" ? a : (a instanceof Error ? a.message : JSON.stringify(a))
@@ -2595,11 +2650,15 @@ export default class VaultChangelog extends Plugin {
 			  /* ignore */
 			  swallow('main:silent', e)
 			}
-			if (getDebug()) origWarn(...args);
+			origWarn(...args);
 		};
+		console.error = hookedErr;
+		console.warn = hookedWarn;
 		this.globalCleanup.push(() => {
-			console.error = origErr;
-			console.warn = origWarn;
+			// 只有当"当前这个钩子仍是自己装的"时才还原：三个插件同时挂钩子时，
+			// 先加载者若直接还原，会把后加载者仍需要的钩子抹掉（X-1）。
+			if (console.error === hookedErr) console.error = origErr;
+			if (console.warn === hookedWarn) console.warn = origWarn;
 		});
 
 		// 2. 未捕获异常 / Promise rejection（保存句柄，onunload 移除，避免插件重载后监听叠加）
@@ -2647,6 +2706,16 @@ export default class VaultChangelog extends Plugin {
 	}
 
 	async onunload(): Promise<void> {
+		// X-2：先同步摘掉本插件的视图标签页（复用 registry 收集的类型，不手写清单），
+		// 放在所有 await 之前，避免落盘卡住时残留空白面板。
+		try {
+			for (const viewType of REGISTERED_VIEW_TYPES) {
+				this.app.workspace.detachLeavesOfType(viewType);
+			}
+		} catch (e) {
+		  /* ignore */
+		  swallow('main:silent', e)
+		}
 		// 使用轨迹：退出时强制落盘（跳过 5s 去抖窗口，避免丢最后几次打开）
 		void this.usage?.flush();
 		if (this.enforceRetentionTimer) {
@@ -2660,10 +2729,16 @@ export default class VaultChangelog extends Plugin {
 		}
 		// 排版整理：清掉待执行的防抖定时器
 		this.linter?.dispose();
-		// 确保最后一笔导出记录已落盘
-		await this.exportHistory?.dispose();
+		// 确保最后一笔导出记录已落盘（X-3：逐个兜底，任一处失败不跳过后续清理）
+		try { await this.exportHistory?.dispose(); } catch (e) {
+		  /* ignore */
+		  swallow('main:silent', e)
+		}
 		// 领域词表：确保最后一笔写入落盘
-		await this.domains?.dispose();
+		try { await this.domains?.dispose(); } catch (e) {
+		  /* ignore */
+		  swallow('main:silent', e)
+		}
 		// 中央 store 清理：清除 300ms 刷新防抖定时器，避免跨视图泄漏（M6）
 		this.store?.dispose();
 		// 卸载前等待快照落盘完成：把仍在防抖窗口内的待记录编辑与脏路径全部写盘，
@@ -2738,8 +2813,61 @@ export default class VaultChangelog extends Plugin {
 		}
 	}
 
+	/**
+	 * data.json 读坏了：把坏文件改名留证（rename 不可用则复制），再用默认设置启动。
+	 * 只在真的抛错时调用；改名成功后下次启动就读不到旧文件 → 不会再反复抛。
+	 */
+	private async quarantineBrokenSettings(err: unknown): Promise<void> {
+		const dir = this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`;
+		const path = normalizePath(`${dir}/data.json`);
+		const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+		const target = `${path}.corrupt-${ts}`;
+		const adapter = this.app.vault.adapter;
+		let kept = false;
+		try {
+			if (await adapter.exists(path)) {
+				try {
+					await adapter.rename(path, target);
+					kept = true;
+				} catch (e) {
+					// 同步盘 / 移动端 rename 可能失败 → 复制一份留证，原文件不动
+					try {
+						await adapter.copy(path, target);
+						kept = true;
+					} catch (e2) {
+						swallow("main:quarantine-settings-copy", e2);
+					}
+					swallow("main:quarantine-settings-rename", e);
+				}
+			}
+		} catch (e) {
+			swallow("main:quarantine-settings-exists", e);
+		}
+		const detail = err instanceof Error ? err.message : String(err);
+		logWarn(
+			"设置文件损坏，已按默认设置启动",
+			kept ? `原文件留证：${target}；原因：${detail}` : `留证失败；原因：${detail}`,
+		);
+		new Notice(
+			kept
+				? `更好的仓库：设置文件损坏，已备份为 data.json.corrupt-${ts}，本次以默认设置启动。`
+				: "更好的仓库：设置文件损坏且无法备份，本次以默认设置启动。",
+			8000,
+		);
+	}
+
 	async loadSettings(): Promise<void> {
-		const saved = (await this.loadData()) as Partial<VaultChangelogSettings> | null;
+		// 2026-12-06（B-3）：loadData() 内部是「读文件 + JSON.parse」，data.json 半截或损坏时
+		// 会抛（或静默返回 null）。原来没有任何包裹：抛了会打断 onload，插件半个都装不上，
+		// 用户只看到「插件加载失败」，设置也拿不回来。这里改成：抛了 → 坏文件改名留证 +
+		// Notice + 按默认值启动；返回 null 也当损坏处理（可能被清空过）。
+		let saved: Partial<VaultChangelogSettings> | null = null;
+		try {
+			saved = (await this.loadData()) as Partial<VaultChangelogSettings> | null;
+		} catch (e) {
+			await this.quarantineBrokenSettings(e);
+			saved = null;
+		}
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, saved);
 		// 频道视图（2026-11-22）：Object.assign 是浅合并，老 data.json 里没有这几项时
 		// 会保持 undefined（模板里有、但 saved 不带）；这里逐项兜底，防止视图里读到 undefined。

@@ -56,10 +56,13 @@ const EXPAND_MIN_CHARS = 80;
 
 export const DOC_DUP_VIEW_TYPE = "vault-changelog-doc-dup";
 
-/** 上下文摘录：重复片段前后各取多少字（用来在「一大段」里认出是哪一处）。 */
-const CTX_CHARS = 14;
-/** 摘录里的重复片段正文最多展示多少字（过长时截断，精确范围看编辑器里的下划线）。 */
-const BODY_PREVIEW = 60;
+/** 上下文摘录：重复片段前后各取多少字（用来在「一大段」里认出是哪一处）。
+ *  2026-12-01：14→10。原文已在卡片顶部完整给出，这里只需「前后锚点」认位置，
+ *  再把 60 字正文重复两遍会让人看太长、看不明白（用户反馈）。 */
+const CTX_CHARS = 10;
+/** 摘录里的重复片段正文最多展示多少字——2026-12-01 从 60 压到 24，
+ *  只在两条摘录里给「开头几个字」作锚，完整正文看顶部卡片与编辑器高亮。 */
+const BODY_PREVIEW = 24;
 /** 少于此行数视为「单行/大段落」场景，额外给一条口径提示。 */
 const FEW_LINES = 3;
 /** 跨文档重复清单一次最多渲染多少组（防超大库一次渲染几千行卡 UI）。 */
@@ -98,6 +101,8 @@ export class DocDupView extends ItemView {
 	/** 全库扫描的中断标志（切换模式 / 关闭视图 / 点重新扫描时置位）。 */
 	private scanAbort = false;
 	/** 「库内概况」会话内缓存（key = 文件数|阈值|双链口径）；vaultDirty 置位时重扫。 */
+	/** 261201：最近一次跳转的出现位置条目，持续标记「当前位置」直到跳下一条。 */
+	private currentOccEl: HTMLElement | null = null;
 	private vaultCache: { key: string; hits: Array<{ file: TFile; groups: number; occ: number }> } | null = null;
 	private vaultDirty = false;
 	/** 「库内概况」落盘缓存（undefined = 本视图实例还没读过盘；null = 读过但没有可用缓存）。 */
@@ -1210,6 +1215,9 @@ export class DocDupView extends ItemView {
 		addStat(String(sum.occurrences), "处重复", "这些组一共出现的位置数");
 		addStat(String(sum.redundantChars), "字疑似冗余", "重复内容的总字数（估算可以省下的量）");
 		addStat(`≥${this.minLength()}`, "判定阈值", "短于此长度的重复不计入（设置里可调）");
+		// 2026-12-05（R5 定稿档）：数字下面补一句口径说明，避免「这 23 处是怎么算的」
+		const note = holder.createDiv({ cls: "vc-dpr-stat-note" });
+		note.setText(`基于当前文档扫描 · 忽略标点 / 空白 / 全半角 / 大小写 · 连续 ≥${this.minLength()} 字算重复`);
 
 		if (!result.groups.length) {
 			holder.appendChild(buildEmptyState({ icon: "layers", text: this.emptyText(result) }));
@@ -1296,7 +1304,7 @@ export class DocDupView extends ItemView {
 
 		// —— 出现位置：每处一条「行·列 + 上下文摘录」，整条可点即跳 ——
 		const occs = row.createDiv({ cls: "vc-dpr-occs" });
-		for (const o of group.occurrences) occs.appendChild(this.buildOccRow(o, group));
+		for (const [i, o] of group.occurrences.entries()) occs.appendChild(this.buildOccRow(o, group, i));
 
 		// —— 操作：主「去重」（改正文的危险动作，常显且危险色），其余收进 ⋯ 菜单 ——
 		// 用户 2026-10-13：一行 6 个按钮「偏多」。只保留高频/危险的置顶，其余进菜单。
@@ -1306,6 +1314,10 @@ export class DocDupView extends ItemView {
 		del.addEventListener("click", () => this.dedupe(group));
 
 		const pick = this.pickTextOf(group);
+		// 2026-12-05（R5 定稿档）：追查是第二高频，直给；其余仍收进 ⋯。
+		const chase = actions.createEl("button", { cls: "vc-dpr-act vc-dpr-chase", text: "追查" });
+		chase.setAttribute("title", "在高级搜索里追查这段文字的全库出现位置");
+		chase.addEventListener("click", () => void this.chase(pick));
 		const more = actions.createEl("button", { cls: "vc-dpr-act vc-dpr-more-btn", text: "⋯" });
 		more.setAttribute("title", "更多操作");
 		more.setAttribute("aria-label", "更多操作");
@@ -1360,7 +1372,7 @@ export class DocDupView extends ItemView {
 	 * 一条出现位置：**两行制** —— 上「位置 + 字数」、下「上下文摘录」（最多两行），整条可点即跳到该处。
 	 * 位置与字数之所以单独占一行：挤在一行时位置标签会被长上下文顶出卡片（用户实测溢出）。
 	 */
-	private buildOccRow(o: DupOccurrence, group: DupGroup): HTMLElement {
+	private buildOccRow(o: DupOccurrence, group: DupGroup, index = 0): HTMLElement {
 		// 用 div[role=button] 而**不是** <button>：Obsidian 的 button 基线写死 height: var(--input-height)（30px），
 		// 而这里要塞「位置行 + 两行上下文」——放进 button 实测只剩 3px 给上下文，被 overflow:hidden 裁成一条线
 		// （2026-10-04 用无头浏览器量出来的血案：occ 恒 30px、ctx 只有 3px）。div 按内容自然撑开。
@@ -1371,6 +1383,10 @@ export class DocDupView extends ItemView {
 		btn.setAttribute("title", "跳到原文这一处（精确到行·列）");
 
 		const head = btn.createSpan({ cls: "vc-dpr-occ-head" });
+		// 固定序号：相邻几行的重复几乎一样，回执要说清「第几条」
+		head.createSpan({ cls: "vc-dpr-occ-idx", text: String(index + 1) });
+		const jumped = head.createSpan({ cls: "vc-dpr-occ-jumped", text: "当前位置" });
+		jumped.setAttribute("aria-hidden", "true");
 		head.createSpan({ cls: "vc-dpr-occ-pos", text: this.posLabel(o) });
 		head.createSpan({ cls: "vc-dpr-occ-len", text: `${o.raw.length} 字` });
 		// 原文长度 − 归一化长度 = 被规则忽略掉的字符数（标点 / 空白 / 全半角 / 大小写）。
@@ -1408,12 +1424,16 @@ export class DocDupView extends ItemView {
 			if (e.key === "Enter" || e.key === " ") e.stopPropagation();
 		});
 
-		btn.addEventListener("click", () => void this.jumpTo(o));
+		btn.addEventListener("click", () => {
+			void this.jumpTo(o);
+			this.markCurrentOcc(btn);
+		});
 		// div 不会自带按钮的键盘行为，必须自己补（否则键盘用户点不开）
 		btn.addEventListener("keydown", (e: KeyboardEvent) => {
 			if (e.key === "Enter" || e.key === " ") {
 				e.preventDefault();
 				void this.jumpTo(o);
+				this.markCurrentOcc(btn);
 			}
 		});
 		return btn;
@@ -1428,14 +1448,6 @@ export class DocDupView extends ItemView {
 	/** 跨行片段取其最长单行子串（换行会被「待查片段」归一成空格而失配，见方案文档 §四）。 */
 	private pickTextOf(group: DupGroup): string {
 		return group.occurrences[0].pickText ?? "";
-	}
-
-	private pickHint(group: DupGroup, pick: string): string {
-		const cross = group.occurrences.some((o) => o.multiLine);
-		if (cross && pick.length < group.chars) {
-			return `片段跨行，加入清单时取其最长的单行部分（${pick.length} 字）`;
-		}
-		return "加入高级搜索的「待查片段」，之后可一键追查它在库里的位置";
 	}
 
 	private async addOne(text: string, btn?: HTMLButtonElement): Promise<void> {
@@ -1726,6 +1738,14 @@ export class DocDupView extends ItemView {
 	 * 血案口径（同高级搜索）：**阅读模式没有 editor**，真机访问 `view.editor` 会抛异常，
 	 * 必须走 `leaf.setEphemeralState({line, ch, scroll})`；编辑模式才用 editor.setCursor。
 	 */
+	/** 跳转后留下持续的「当前位置」锚点，另给 2s 闪烁强调；再跳别处时自动转移。 */
+	private markCurrentOcc(el: HTMLElement): void {
+		this.currentOccEl?.removeClass("is-current");
+		this.currentOccEl = el;
+		el.addClass("is-current", "is-jumped");
+		window.setTimeout(() => el.removeClass("is-jumped"), 2000);
+	}
+
 	private async jumpTo(o: DupOccurrence): Promise<void> {
 		const file = this.activeMarkdown();
 		if (!file) return;
@@ -1741,7 +1761,11 @@ export class DocDupView extends ItemView {
 			}
 			const pos = { line, ch };
 			md.editor.setCursor(pos);
-			md.editor.scrollIntoView({ from: pos, to: pos }, true);
+			// 2026-12-01：相邻几行的重复片段，光标挪过去几乎看不出区别 →
+			// 短暂选中整段做可视锚点（2s 后交还光标给用户，不干扰后续编辑）。
+			const endCh = Math.min(ch + o.raw.length, md.editor.getLine(line).length);
+			md.editor.setSelection(pos, { line, ch: endCh });
+			md.editor.scrollIntoView({ from: pos, to: { line, ch: endCh } }, true);
 		} catch (e) {
 		  /* 定位失败不影响其它功能 */
 		  swallow('views/doc-dup-view:silent', e)

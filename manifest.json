@@ -1,10 +1,10 @@
 {
-  "id": "vault-changelog",
-  "name": "更好的仓库",
-  "version": "1.0.0",
-  "minAppVersion": "1.4.11",
-  "description": "类 git 的本地变动追踪 + 类图书馆的笔记整理：仓库变动、借阅、阅读画像一体。",
-  "author": "HighlightBlocks-Dev",
-  "authorUrl": "https://github.com/li228398",
-  "isDesktopOnly": false
+	"id": "vault-changelog",
+	"name": "更好的仓库",
+	"version": "2026.12.06",
+	"minAppVersion": "1.4.11",
+	"description": "类 git 的本地变动追踪 + 类图书馆的笔记整理：仓库变动、借阅、阅读画像一体。",
+	"author": "HighlightBlocks-Dev",
+	"authorUrl": "https://github.com/li228398",
+	"isDesktopOnly": false
 }

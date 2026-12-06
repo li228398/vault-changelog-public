@@ -9,14 +9,13 @@ import {
 	READING_STATUSES,
 	type ReadingStatus,
 } from "../reading-status";
+import { ModalShell } from "./modal-shell";
 import { confirmAction } from "./confirm";
 import { swallow } from '../core/swallow'
 
 type Scope = "folder" | "vault";
 
-const MOSS = "var(--vc-moss)";
-
-export class BatchReadingStatusModal extends Modal {
+export class BatchReadingStatusModal extends ModalShell {
 	private target: ReadingStatus = "在读";
 	private batchScope: Scope = "folder";
 
@@ -33,55 +32,14 @@ export class BatchReadingStatusModal extends Modal {
 	}
 
 	private render(): void {
-		const { contentEl } = this;
-		contentEl.empty();
-		contentEl.style.setProperty("padding", "0");
-		// P0（2026-11-14）：shell 内 body 是唯一滚动体，外层不能同时 auto。
-		contentEl.style.setProperty("overflow", "hidden");
-
-		const shell = contentEl.createDiv();
-		shell.style.setProperty("display", "flex");
-		shell.style.setProperty("flex-direction", "column");
-		shell.style.setProperty("max-height", "84vh");
-		shell.style.setProperty("width", "92vw");
-		shell.style.setProperty("max-width", "480px");
-		shell.style.setProperty("border-radius", "12px", "important");
-		shell.style.setProperty("overflow", "hidden");
-		shell.style.setProperty("background", "var(--background-primary)", "important");
-		shell.style.setProperty("border", "1px solid var(--background-modifier-border)", "important");
-
-		const head = shell.createDiv();
-		head.style.setProperty("display", "flex");
-		head.style.setProperty("align-items", "center");
-		head.style.setProperty("gap", "8px");
-		head.style.setProperty("padding", "12px 16px");
-		head.style.setProperty("background", `color-mix(in srgb, ${MOSS} 16%, var(--background-primary))`, "important");
-		head.style.setProperty("border-bottom", "1px solid var(--background-modifier-border)", "important");
-		const title = head.createSpan();
-		title.textContent = "批量切换阅读状态";
-		title.style.setProperty("font-weight", "700", "important");
-		title.style.setProperty("font-size", "15px", "important");
-		title.style.setProperty("flex", "1");
-		title.style.setProperty("color", "var(--text-normal)", "important");
-		const close = head.createEl("button");
-		close.textContent = "✕";
-		close.style.setProperty("background", "transparent", "important");
-		close.style.setProperty("border", "none", "important");
-		close.style.setProperty("color", "var(--text-muted)", "important");
-		close.style.setProperty("cursor", "pointer", "important");
-		close.addEventListener("click", () => this.close());
-
-		const body = shell.createDiv();
-		body.style.setProperty("padding", "16px");
-		body.style.setProperty("overflow-y", "auto", "important");
-		body.style.setProperty("flex", "1");
+		// P3（2026-12-05）：原本自己搭了一整套壳（padding 0 + 自建 head + 自建 ✕ + 92vw 定宽），
+		// 与其它 54 个模态的抬头/底栏/滚动规则都不一致；改走 ModalShell。
+		const body = this.buildShell("批量切换阅读状态", "book-marked", { size: "md" });
+		body.addClass("vc-brs");
 
 		// 目标状态
-		body.createSpan().textContent = "目标阅读状态";
-		const statusSel = body.createEl("select");
-		statusSel.style.setProperty("width", "100%", "important");
-		statusSel.style.setProperty("margin", "6px 0 14px");
-		statusSel.style.setProperty("padding", "6px");
+		body.createEl("div", { cls: "vc-brs-label", text: "目标阅读状态" });
+		const statusSel = body.createEl("select", { cls: "dropdown vc-brs-sel" });
 		for (const s of READING_STATUSES) {
 			const opt = statusSel.createEl("option");
 			opt.value = s;
@@ -93,11 +51,8 @@ export class BatchReadingStatusModal extends Modal {
 		});
 
 		// 范围
-		body.createSpan().textContent = "作用范围";
-		const scopeSel = body.createEl("select");
-		scopeSel.style.setProperty("width", "100%", "important");
-		scopeSel.style.setProperty("margin", "6px 0 14px");
-		scopeSel.style.setProperty("padding", "6px");
+		body.createEl("div", { cls: "vc-brs-label", text: "作用范围" });
+		const scopeSel = body.createEl("select", { cls: "dropdown vc-brs-sel" });
 		const scopeOpts: Array<[Scope, string]> = [
 			["folder", "当前文件夹（不含子文件夹）"],
 			["vault", "整个仓库"],
@@ -112,24 +67,13 @@ export class BatchReadingStatusModal extends Modal {
 			this.batchScope = scopeSel.value as Scope;
 		});
 
-		const hint = body.createDiv();
-		hint.textContent =
-			"将把范围内全部 .md 笔记设为目标状态。已是该状态的会被跳过（不计改动）。整库范围执行前会二次确认。";
-		hint.style.setProperty("font-size", "12px", "important");
-		hint.style.setProperty("opacity", "0.75", "important");
-		hint.style.setProperty("line-height", "1.5", "important");
-		hint.style.setProperty("margin-bottom", "16px");
+		body.createDiv({
+			cls: "vc-brs-hint",
+			text: "将把范围内全部 .md 笔记设为目标状态。已是该状态的会被跳过（不计改动）。整库范围执行前会二次确认。",
+		});
 
-		const run = body.createEl("button");
-		run.textContent = "执行";
-		run.style.setProperty("width", "100%", "important");
-		run.style.setProperty("padding", "10px");
-		run.style.setProperty("border-radius", "8px", "important");
-		run.style.setProperty("border", "none", "important");
-		run.style.setProperty("background", MOSS, "important");
-		run.style.setProperty("color", "var(--text-on-accent, #fff)", "important");
-		run.style.setProperty("font-weight", "600", "important");
-		run.style.setProperty("cursor", "pointer", "important");
+		this.footEl.createEl("button", { text: "取消" }).addEventListener("click", () => this.close());
+		const run = this.footEl.createEl("button", { text: "执行", cls: "mod-cta" });
 		run.addEventListener("click", () => void this.execute());
 	}
 

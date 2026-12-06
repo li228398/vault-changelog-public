@@ -318,7 +318,7 @@ export class RepoDiffModal extends ModalShell {
 	private renderList(): void {
 		this.listEl.empty();
 		if (this.rows.length === 0) {
-			this.listEl.appendChild(buildEmptyState({ icon: "layers", text: "两个锚点之间暂无差异。" }));
+			this.listEl.appendChild(buildEmptyState({ icon: "layers", text: "两个锚点之间暂无差异。", sub: "两个版本在这段区间内容一致；可换一个锚点或时间范围再比。" }));
 			return;
 		}
 		// 按路径排序
@@ -441,7 +441,7 @@ class RepoFileDiffModal extends ModalShell {
 			return;
 		}
 		if (hunks.length === 0) {
-			body.appendChild(buildEmptyState({ icon: "layers", text: "暂无差异。" }));
+			body.appendChild(buildEmptyState({ icon: "layers", text: "暂无差异。", sub: "两版内容一致；可调大对比范围或换一个版本再看。" }));
 			return;
 		}
 

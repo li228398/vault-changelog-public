@@ -39,6 +39,12 @@ export interface ViewHeaderButtonSpec {
 	primary?: boolean;
 	/** 当前生效态（如"日历已展开"），用弱底标记而不是多一个胶囊。 */
 	on?: boolean;
+	/**
+	 * 当前不可用（如"已全部展开"时的「展开全部」）。
+	 * 用**禁用**而不是"把按钮变脸执行相反动作"—— 后者正是 2026-12-03 用户反馈的
+	 * 「点展开也能折叠、不符合图标含义」：一颗按钮两种语义，用户永远猜不到点下去会怎样。
+	 */
+	disabled?: boolean;
 	/** 写到按钮上的 data-*（如 `{ vcHead: "today" }`），便于测试与外部定位。 */
 	dataset?: Record<string, string>;
 }
@@ -181,7 +187,12 @@ export function buildHeaderButton(
 	const cls = ["vc-vh-btn"];
 	if (b.primary) cls.push("is-primary");
 	if (b.on) cls.push("is-on");
+	if (b.disabled) cls.push("is-disabled");
 	btn.className = joinCls(cls.join(" "), spec.buttonCls);
+	if (b.disabled) {
+		btn.disabled = true;
+		btn.setAttribute("aria-disabled", "true");
+	}
 
 	// 纯图标按钮没有可读文本，aria-label 必须由 title 兜底 —— 否则读屏只念"按钮"。
 	// 放在 setIcon 之前，S8 护栏才能就近看到说法。

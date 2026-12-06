@@ -67,6 +67,20 @@ export async function loadSearchCache(
 	}
 }
 
+/**
+ * 异步 gzip（01-7）：`JSON.stringify` + `pako.gzip` 原来都在主线程同步跑，
+ * 整库几十 MB 时搜索框每敲一次都可能卡一下。Electron 支持 CompressionStream，
+ * 优先用它把压缩挪出主线程；老环境（或测试环境）回退 pako。
+ */
+async function gzipAsync(text: string): Promise<Uint8Array> {
+	try {
+		const cs = new CompressionStream("gzip");
+		const stream = new Blob([text]).stream().pipeThrough(cs);
+		return new Uint8Array(await new Response(stream).arrayBuffer());
+	} catch {
+		return gzip(text);
+	}
+}
 /** 写入缓存（gzip）。目录不存在时先创建（DataAdapter.write 不会自动建父目录）。 */
 export async function saveSearchCache(
 	adapter: DataAdapter,
@@ -76,7 +90,7 @@ export async function saveSearchCache(
 		const dirExists = await adapter.exists(CACHE_DIR);
 		if (!dirExists) await adapter.mkdir(CACHE_DIR);
 		const payload: CacheFile = { v: CACHE_VERSION, files };
-		const packed = gzip(JSON.stringify(payload));
+		const packed = await gzipAsync(JSON.stringify(payload));
 		await adapter.writeBinary(CACHE_FILE, packed.buffer as ArrayBuffer);
 		// 迁移完成：旧明文（22.8MB 那种）留着只是白占空间
 		try {

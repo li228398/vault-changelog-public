@@ -26,6 +26,7 @@ import {
 } from "../core/sync-refs-data";
 import { getBlockRefRuntime, warmBlockRefIndex } from "../ui/block-ref-inline";
 import { buildEmptyState } from "../ui/empty-state";
+import { iconBtn, ICON_EXPAND_ALL, ICON_COLLAPSE_ALL } from "../ui/icon-button";
 import { buildHeaderCard, type ViewHeaderButtonSpec } from "../ui/header-card";
 import { isHeadCollapsed, setHeadCollapsed } from "../ui/head-collapse";
 
@@ -545,20 +546,20 @@ export class SyncRefsView extends ItemView {
 			window.setTimeout(() => menu.showAtMouseEvent(e), 0);
 		});
 
-		// ③ 展开 / 折叠（动作，保留为独立按钮）
-		const toggleAll = bar.createEl("button", { cls: "vc-sref-toggle", text: "全部展开/折叠" });
-		toggleAll.addEventListener("click", () => this.toggleAllGroups());
-	}
-
-	private toggleAllGroups(): void {
+		// ③ 展开 / 折叠（2026-12-05：一颗「全部展开/折叠」语义会翻转 → 拆成两颗固定语义图标钮）
 		const allCollapsed =
 			this.groupKeys.length > 0 && this.groupKeys.every((k) => this.collapsedGroups.has(k));
-		if (allCollapsed) {
+		const anyExpanded = this.groupKeys.some((k) => !this.collapsedGroups.has(k));
+		const bExpand = iconBtn(bar, ICON_EXPAND_ALL, "全部展开 · 分组", "vc-sref-toggle", () => {
 			this.collapsedGroups.clear();
-		} else {
+			this.render();
+		});
+		bExpand.disabled = !allCollapsed;
+		const bCollapse = iconBtn(bar, ICON_COLLAPSE_ALL, "全部折叠 · 分组", "vc-sref-toggle-collapse", () => {
 			for (const k of this.groupKeys) this.collapsedGroups.add(k);
-		}
-		this.render();
+			this.render();
+		});
+		bCollapse.disabled = !anyExpanded;
 	}
 
 	private renderBroken(root: HTMLElement, data: SyncRefData): void {

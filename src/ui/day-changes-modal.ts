@@ -85,6 +85,10 @@ export class DayChangesModal extends ModalShell {
 		});
 		this.footEl.appendChild(save);
 
+		// P5b：底栏补一个明确出口。复制/保存是"带走"，没说"看完可以走"
+		const close = this.footEl.createEl("button", { text: "关闭" });
+		close.addEventListener("click", () => this.close());
+
 		void this.refresh();
 	}
 

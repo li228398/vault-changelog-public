@@ -302,9 +302,18 @@ export class CalendarView extends ItemView {
 	}
 
 	/** 在 actions 区加一个统一风格的圆形动作按钮（图标或文字）。 */
-	private actionBtn(actions: HTMLElement, label: string, icon: string, onClick: () => void): void {
-		const b = actions.createEl("button", { cls: "vc-card-action-btn", text: label });
-		if (icon) setIcon(b, icon);
+	private actionBtn(actions: HTMLElement, label: string, icon: string, onClick: () => void, ariaLabel = ""): void {
+		// 修：原先 `text: label` 后紧跟 setIcon，setIcon 会清空子节点 → 文字被图标吞掉，
+		// 「回到本周」这类按钮直接变成无标签图标。改为「图标 span + 文字 span」并补可访问名。
+		const b = actions.createEl("button", { cls: "vc-card-action-btn" });
+		b.type = "button";
+		if (icon) setIcon(b.createSpan({ cls: "vc-card-action-ico" }), icon);
+		if (label) b.createSpan({ cls: "vc-card-action-label", text: label });
+		const name = label || ariaLabel;
+		if (name) {
+		b.setAttribute("aria-label", name);
+		b.setAttribute("title", name);
+		}
 		b.addEventListener("click", onClick);
 	}
 
@@ -315,9 +324,9 @@ export class CalendarView extends ItemView {
 		seg.style.setProperty("gap", "2px");
 		seg.style.setProperty("flex-shrink", "0", "important");
 		const opts: { label: string; mode: Mode }[] = [
-			{ label: "月", mode: "month" },
-			{ label: "年", mode: "year" },
-			{ label: "回廊", mode: "corridor" },
+			{ label: "按月", mode: "month" },
+			{ label: "按年", mode: "year" },
+			{ label: "回廊视图", mode: "corridor" },
 		];
 		for (const o of opts) {
 			const b = seg.createEl("button", {
@@ -331,6 +340,13 @@ export class CalendarView extends ItemView {
 				void this.doRender();
 			});
 		}
+	}
+
+	/** 翻页按钮的可访问名：按月/按年/回廊三档说人话，不写「上一个」。 */
+	private shiftAria(delta: number): string {
+		const dir = delta < 0 ? "上" : "下";
+		const unit = this.mode === "month" ? "月" : this.mode === "year" ? "年" : "段";
+		return `${dir}一${unit}`;
 	}
 
 	private shift(delta: number): void {
@@ -391,7 +407,7 @@ export class CalendarView extends ItemView {
 		});
 
 		// 工具条按钮（统一卡片 action 风格）
-		this.actionBtn(actions, "", "chevron-left", () => this.shift(-1));
+		this.actionBtn(actions, "", "chevron-left", () => this.shift(-1), this.shiftAria(-1));
 		this.actionBtn(actions, "今天", "", () => {
 			this.corridorOrigin = null;
 			const now = new Date();
@@ -400,7 +416,7 @@ export class CalendarView extends ItemView {
 			void this.doRender();
 		});
 		this.buildModeBar(actions);
-		this.actionBtn(actions, "", "chevron-right", () => this.shift(1));
+		this.actionBtn(actions, "", "chevron-right", () => this.shift(1), this.shiftAria(1));
 		// 选了历史周后给一条明确的「回到本周」路径；默认态不占按钮位置。
 		if (this.selectedWeek) {
 			this.actionBtn(actions, "回到本周", "calendar-days", () => {
@@ -411,8 +427,8 @@ export class CalendarView extends ItemView {
 		// 折叠开关：折叠＝只留「本周」一行（不是完全隐藏），展开＝整月网格
 		this.actionBtn(
 			actions,
-			this.calendarCollapsed ? "▸ 展开" : "▾ 收起",
-			"",
+			this.calendarCollapsed ? "展开" : "收起",
+			this.calendarCollapsed ? "chevron-right" : "chevron-down",
 			() => {
 				this.calendarCollapsed = !this.calendarCollapsed;
 				void this.doRender();
@@ -671,9 +687,9 @@ export class CalendarView extends ItemView {
 		});
 
 		// 工具条按钮
-		this.actionBtn(actions, "", "chevron-left", () => this.shift(-1));
+		this.actionBtn(actions, "", "chevron-left", () => this.shift(-1), this.shiftAria(-1));
 		this.buildModeBar(actions);
-		this.actionBtn(actions, "", "chevron-right", () => this.shift(1));
+		this.actionBtn(actions, "", "chevron-right", () => this.shift(1), this.shiftAria(1));
 
 		const src = this.src;
 		// 5.3：12 个月并行取数（原串行 12 次 await），并复用同年缓存（命中即免 IO）

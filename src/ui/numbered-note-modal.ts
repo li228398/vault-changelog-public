@@ -5,12 +5,13 @@
 //   标题输入 + **实时落点预览** + 同级现有条目 + 编号根状态 + 一键创建（Enter 直接建）。
 // 编号计算全部委托 `previewNumberedChild` / `createNumberedChild`（core/auto-number），
 // 本文件只做展示与交互，不自己算号。
-import { Modal, Notice, TFolder } from "obsidian";
+import { Notice, TFolder, setIcon } from "obsidian";
 import type VaultChangelog from "../main";
 import { createNumberedChild, previewNumberedChild } from "../commands/auto-organize";
 import { injectVcFeatureStyles } from "./components";
+import { ModalShell } from "./modal-shell";
 
-export class NumberedNoteModal extends Modal {
+export class NumberedNoteModal extends ModalShell {
 	private titleInput!: HTMLInputElement;
 	private previewEl!: HTMLElement;
 	private rootEl!: HTMLElement;
@@ -27,16 +28,18 @@ export class NumberedNoteModal extends Modal {
 
 	async onOpen(): Promise<void> {
 		injectVcFeatureStyles();
-		const { contentEl } = this;
-		contentEl.empty();
-		contentEl.addClass("vc-sm");
-		contentEl.createEl("h3", { text: "新建编号笔记" });
+		// P7（2026-12-05）：收进外壳。原来手写 h3 + 手写按钮行 + 三处 emoji 状态符
+		// （📄 目标文件夹 / 🔢 编号根 / ⚠️ 不在编号根内），emoji 不可着色、字号变化时基线会飘。
+		const body = this.buildShell("新建编号笔记", "hash", { size: "md" });
+		body.addClass("vc-sm");
 
-		const info = contentEl.createDiv({ cls: "vc-sm-info" });
-		info.createSpan({ text: `📄 目标文件夹：${this.folder || "库根"}` });
-		this.rootEl = info.createSpan({ text: "" });
+		const info = body.createDiv({ cls: "vc-sm-info" });
+		const targetIco = info.createSpan({ cls: "vc-sm-info-icon" });
+		setIcon(targetIco, "folder");
+		info.createSpan({ text: `目标文件夹：${this.folder || "库根"}` });
+		this.rootEl = info.createSpan({ cls: "vc-sm-root" });
 
-		const row = contentEl.createDiv({ cls: "vc-sm-row" });
+		const row = body.createDiv({ cls: "vc-sm-row" });
 		this.titleInput = row.createEl("input", {
 			cls: "vc-sm-input",
 			type: "text",
@@ -50,17 +53,13 @@ export class NumberedNoteModal extends Modal {
 			}
 		});
 
-		this.previewEl = contentEl.createDiv({ cls: "vc-sm-hint" });
-		this.sibEl = contentEl.createDiv({ cls: "vc-sm-outline" });
+		this.previewEl = body.createDiv({ cls: "vc-sm-hint" });
+		this.sibEl = body.createDiv({ cls: "vc-sm-outline" });
 
-		const actions = contentEl.createDiv({ cls: "vc-sm-actions" });
-		this.createBtn = actions.createEl("button", {
-			cls: "vc-sm-jump-outline",
-			text: "创建",
-		}) as HTMLButtonElement;
-		this.createBtn.addEventListener("click", () => void this.submit());
-		const cancel = actions.createEl("button", { text: "取消" }) as HTMLButtonElement;
+		const cancel = this.footEl.createEl("button", { text: "取消" });
 		cancel.addEventListener("click", () => this.close());
+		this.createBtn = this.footEl.createEl("button", { cls: "mod-cta", text: "创建" }) as HTMLButtonElement;
+		this.createBtn.addEventListener("click", () => void this.submit());
 
 		this.refresh();
 		// 自动聚焦：打开就能打字（移动端也会拉起键盘）
@@ -90,13 +89,13 @@ export class NumberedNoteModal extends Modal {
 		const sibs = this.siblings();
 		const preview = cfg ? previewNumberedChild(this.app, this.folder, cfg, true, title) : null;
 		if (!preview) {
-			this.rootEl.setText("⚠️ 这个文件夹不在任何编号根内");
+			this.rootEl.setText("· 这个文件夹不在任何编号根内");
 			this.previewEl.setText(
 				"去 设置 › 自动整理 › 编号根 添加该目录，或改用普通「新建笔记」。",
 			);
 			this.createBtn.disabled = true;
 		} else {
-			this.rootEl.setText(`🔢 编号根已识别 · 该文件夹现有 ${sibs.length} 项`);
+			this.rootEl.setText(`· 编号根已识别，该文件夹现有 ${sibs.length} 项`);
 			this.previewEl.setText(`将创建：${preview}`);
 			this.createBtn.disabled = false;
 		}

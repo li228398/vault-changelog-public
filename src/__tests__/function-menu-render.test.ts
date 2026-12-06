@@ -219,8 +219,14 @@ describe("功能菜单渲染态：分区结构", () => {
 		for (const v of VIEW_CATALOG) {
 			expect(names.filter((n) => n === v.name).length).toBe(1);
 		}
-		for (const g of ["追踪", "阅读", "整理"] as const) {
-			const title = g === "追踪" ? "追踪 · 变动与检索" : g === "阅读" ? "阅读 · 书架与计划" : "整理 · 收件箱与工具";
+		const TITLES: Record<string, string> = {
+			首页: "首页 · 开机入口",
+			追踪: "追踪 · 变动与检索",
+			阅读: "阅读 · 书架与计划",
+			整理: "整理 · 收件箱与工具",
+		};
+		for (const g of ["首页", "追踪", "阅读", "整理"] as const) {
+			const title = TITLES[g];
 			const sec = secs.find((s) => s.title === title);
 			expect(sec).toBeTruthy();
 			expect(sec!.rows.length).toBe(

@@ -13,7 +13,10 @@
 /** 单条错误日志条目 */
 export interface ErrorLogEntry {
 	id: string;
+	/** 本地化时间文本（展示用）。 */
 	timestamp: string;
+	/** 毫秒时间戳（日期范围筛选 / 排序用）；旧日志无此字段，回退解析 timestamp。 */
+	ts?: number;
 	level: "error" | "warn" | "info";
 	message: string;
 	detail?: string;
@@ -58,6 +61,7 @@ export class ErrorLogManager {
 		const entry: ErrorLogEntry = {
 			id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
 			timestamp: new Date().toLocaleString("zh-CN", { hour12: false }),
+			ts: Date.now(),
 			level,
 			message,
 			detail,

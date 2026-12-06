@@ -1,6 +1,10 @@
-import { App, Modal, Notice } from "obsidian";
+import { App, Modal, Notice, setIcon } from "obsidian";
 import { ModalShell } from "./modal-shell";
 import { ErrorLogManager } from "../core/log";
+import {
+	RANGE_PRESETS, EMPTY_RANGE, resolveRange, rangeLabel, inRange, parseLocaleTimestamp,
+	type DateRange, type DateRangePreset,
+} from "../core/date-range";
 
 // 日志存储与便捷函数已下沉到 core/log，与 UI 解耦。
 // 原因：数据层（backends/snapshot-store 等）若从本文件 import logWarn，
@@ -16,19 +20,69 @@ export type { ErrorLogEntry } from "../core/log";
 export class ErrorLogPanel extends ModalShell {
 	private manager = ErrorLogManager.getInstance();
 	private unsubscribe?: () => void;
+	private badgeEl?: HTMLElement;
+	private listEl?: HTMLElement;
+
+	// 自定义日期范围，与「复制筛选结果」联动
+	private range: DateRange = EMPTY_RANGE;
+	private currentPreset: DateRangePreset = "all";
+	private rangeChips = new Map<DateRangePreset, HTMLElement>();
+	// 级别筛选：与日期范围叠加；两者都只影响展示与复制，不改存储
+	private level: "all" | "error" | "warn" | "info" = "all";
+	private levelChips = new Map<string, HTMLElement>();
+	private fromInput?: HTMLInputElement;
+	private toInput?: HTMLInputElement;
 
 	constructor(app: App) {
 		super(app);
 	}
 
 	async onOpen(): Promise<void> {
-		const contentEl = this.buildShell("🔍 错误与运行日志", "search");
+		const contentEl = this.buildShell("错误与运行日志", "search");
 		this.modalEl.addClass("vc-modal-wide");
 		this.modalEl.addClass("vc-error-log-modal");
 		contentEl.addClass("vc-error-log-panel");
 
-		const badge = contentEl.createSpan({ cls: "vc-error-log-badge" });
-		badge.textContent = `${this.manager.getCount()} 条`;
+		this.badgeEl = contentEl.createSpan({ cls: "vc-error-log-badge" });
+		this.updateBadge();
+
+		// 级别条：三档 + 全部；与日期范围叠加
+		const levelBar = contentEl.createDiv({ cls: "vc-elog-datebar vc-elog-levelbar" });
+		levelBar.createSpan({ cls: "vc-elog-datehint", text: "级别" });
+		const levelRow = levelBar.createDiv({ cls: "vc-elog-datepresets" });
+		for (const [key, label] of [["all", "全部"], ["error", "错误"], ["warn", "警告"], ["info", "信息"]] as const) {
+			const chip = levelRow.createEl("button", { cls: "vc-tool-btn vc-elog-chip", text: label });
+			chip.addEventListener("click", () => {
+				this.level = key;
+				this.refresh();
+			});
+			this.levelChips.set(key, chip);
+		}
+		// 日期条：预设 + 自定义起止；两者叠加后作用于列表与复制
+		const dateBar = contentEl.createDiv({ cls: "vc-elog-datebar" });
+		dateBar.createSpan({ cls: "vc-elog-datehint", text: "日期" });
+		const presets = dateBar.createDiv({ cls: "vc-elog-datepresets" });
+		for (const p of RANGE_PRESETS) {
+			const chip = presets.createEl("button", { cls: "vc-tool-btn vc-elog-chip", text: p.label });
+			chip.addEventListener("click", () => {
+				if (this.fromInput) this.fromInput.value = "";
+				if (this.toInput) this.toInput.value = "";
+				this.range = resolveRange(p.key);
+				this.currentPreset = p.key;
+				this.refresh();
+			});
+			this.rangeChips.set(p.key, chip);
+		}
+		const fromWrap = dateBar.createDiv({ cls: "vc-elog-datefield" });
+		fromWrap.createSpan({ text: "从", cls: "vc-elog-datehint" });
+		this.fromInput = fromWrap.createEl("input", { cls: "vc-elog-dateinput" });
+		this.fromInput.type = "date";
+		this.fromInput.addEventListener("change", () => this.applyCustomRange());
+		const toWrap = dateBar.createDiv({ cls: "vc-elog-datefield" });
+		toWrap.createSpan({ text: "到", cls: "vc-elog-datehint" });
+		this.toInput = toWrap.createEl("input", { cls: "vc-elog-dateinput" });
+		this.toInput.type = "date";
+		this.toInput.addEventListener("change", () => this.applyCustomRange());
 
 		const clearBtn = document.createElement("button");
 		clearBtn.className = "vc-tool-btn";
@@ -41,29 +95,63 @@ export class ErrorLogPanel extends ModalShell {
 
 		const copyAllBtn = document.createElement("button");
 		copyAllBtn.className = "vc-tool-btn";
-		copyAllBtn.textContent = "复制全部";
+		copyAllBtn.textContent = "复制筛选结果";
+		copyAllBtn.title = "按当前日期筛选复制；未筛选即复制全部";
 		copyAllBtn.addEventListener("click", () => this.copyAll());
 		this.footEl.appendChild(copyAllBtn);
 
 		// 日志列表容器
-		const list = contentEl.createDiv({ cls: "vc-error-log-list" });
-		this.renderList(list);
+		this.listEl = contentEl.createDiv({ cls: "vc-error-log-list" });
+		this.refresh();
 
 		// 订阅更新
-		this.unsubscribe = this.manager.onChange(() => {
-			badge.textContent = `${this.manager.getCount()} 条`;
-			this.renderList(list);
+		this.unsubscribe = this.manager.onChange(() => this.refresh());
+	}
+
+	private applyCustomRange(): void {
+		this.currentPreset = "custom";
+		this.range = resolveRange("custom", this.fromInput?.value, this.toInput?.value);
+		this.refresh();
+	}
+
+	/** 当前日期范围内的日志（日期筛选只影响展示与复制，不改存储）。 */
+	private visible() {
+		return this.manager.getAll().filter((e) => {
+			if (this.level !== "all" && e.level !== this.level) return false;
+			const ts = typeof e.ts === "number" ? e.ts : parseLocaleTimestamp(e.timestamp);
+			return inRange(ts ?? NaN, this.range);
 		});
+	}
+
+	private updateBadge(): void {
+		if (!this.badgeEl) return;
+		const total = this.manager.getCount();
+		const rangeText = this.range.from == null && this.range.to == null ? "全部日期" : rangeLabel(this.range);
+		this.badgeEl.textContent = total ? `共 ${total} 条 · 当前 ${this.visible().length} 条 · ${rangeText}` : "0 条";
+	}
+
+	/** 局部刷新（切日期 / 新日志到达都走这里）。 */
+	private refresh(): void {
+		this.updateBadge();
+		for (const [key, chip] of this.rangeChips) {
+			chip.classList.toggle("vc-elog-chip-on", key === this.currentPreset);
+		}
+				for (const [key, chip] of this.levelChips) {
+			chip.classList.toggle("vc-elog-chip-on", key === this.level);
+		}
+if (this.listEl) this.renderList(this.listEl);
 	}
 
 	private renderList(container: HTMLElement): void {
 		container.empty();
-		const entries = this.manager.getAll();
+		const entries = this.visible();
 
 		if (entries.length === 0) {
 			container.createDiv({
 				cls: "vc-error-log-empty",
-				text: "✅ 暂无错误日志，一切正常",
+				text: this.manager.getCount() === 0
+					? "暂无错误日志，一切正常"
+					: "当前日期范围内没有日志，换个日期看看",
 			});
 			return;
 		}
@@ -76,8 +164,8 @@ export class ErrorLogPanel extends ModalShell {
 
 			// 行首：级别图标 + 时间
 			const meta = row.createDiv({ cls: "vc-error-meta" });
-			const levelIcon = e.level === "error" ? "❌" : e.level === "warn" ? "⚠️" : "ℹ️";
-			meta.createSpan({ cls: `vc-error-icon vc-error-icon-${e.level}`, text: levelIcon });
+			// 线性图标跟随主题上色：❌ / ⚠️ / ℹ️ 是彩色 emoji，深色主题下发脏
+			setIcon(meta.createSpan({ cls: `vc-error-icon vc-error-icon-${e.level}` }), e.level === "error" ? "circle-x" : e.level === "warn" ? "triangle-alert" : "info");
 			meta.createSpan({ cls: "vc-error-time", text: e.timestamp });
 
 			// 消息
@@ -138,11 +226,23 @@ export class ErrorLogPanel extends ModalShell {
 	}
 
 	private copyAll(): void {
-		const entries = this.manager.getAll();
-		const text = entries.map(e =>
+		const entries = this.visible();
+		if (entries.length === 0) {
+			new Notice("当前筛选下没有可复制的日志");
+			return;
+		}
+				const levelLabel = ({ all: "全部", error: "错误", warn: "警告", info: "信息" } as const)[this.level];
+		const stamp = new Date().toLocaleString("zh-CN", { hour12: false });
+		// 两行表头：贴到工单里不用再补「这是哪一段」
+		const head = [
+			"# 更好的仓库 · 错误与运行日志",
+			`# 级别 ${levelLabel} · 范围 ${rangeLabel(this.range)} · ${entries.length} 条 · 导出 ${stamp}`,
+		].join("\n");
+const text = entries.map(e =>
 			`${e.timestamp} [${e.level.toUpperCase()}] ${e.message}${e.detail ? "\n" + e.detail : ""}`
 		).join("\n---\n");
-		void this.copyText(text);
+		void this.copyText(head + "\n\n" + text);
+		new Notice(`已复制 ${entries.length} 条（${rangeLabel(this.range)}）`);
 	}
 
 	private async pasteImage(entryId: string): Promise<void> {

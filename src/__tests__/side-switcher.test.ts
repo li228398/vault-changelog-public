@@ -207,5 +207,9 @@ describe("视图切换器 ☰ 视图（位置无关）", () => {
 		expect(plugin.activateView).toHaveBeenCalledWith(leftView.type, "left");
 		items.find((it) => it.label === mainView.name)!.onClick();
 		expect(plugin.activateView).toHaveBeenCalledWith(mainView.type, undefined);
+
+		// 261202 V-09：卡片工作台从 ☰ 切换器打开时落左侧栏
+		items.find((it) => it.label === "卡片工作台")!.onClick();
+		expect(plugin.activateView).toHaveBeenCalledWith("vault-changelog-card-workspace", "left");
 	});
 });

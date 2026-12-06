@@ -245,7 +245,9 @@ export function buildSideSwitcherItems(plugin: any, currentType: string) {
 		checked: v.type === currentType,
 		group: SIDE_LABEL[v.side],
 		onClick: () => {
-			void plugin.activateView(v.type, v.side === "main" ? undefined : v.side);
+			// 261202 V-09：卡片工作台从 ☰ 切换器打开时落左侧栏（主区形态仍走命令面板入口）。
+			const target = v.switcherSide ?? v.side;
+			void plugin.activateView(v.type, target === "main" ? undefined : target);
 		},
 	}));
 	items.push({
@@ -323,25 +325,67 @@ export function diagnoseSwitcher(plugin: any): string {
 	return `视图切换诊断 v${plugin.manifest?.version ?? "?"}\nworkspace leaf=${leaves.length} 本插件=${known.length} 有按钮=${withButton.length}\nDOM leaf=${domLeaves.length} 官方data-type有值=${dataTypeDefined}\n自有标记=${owned.length} 有按钮=${ownedWithButton.length} 独立导航条=${document.querySelectorAll(`.${STRIP_CLASS}`).length}\n自有类型=${owned.map((el) => el.getAttribute("data-vc-view-type") ?? "?").join(",")}\n${btnInfo}`;
 }
 
-/** 在 onload 里调用：布局事件防抖 + 2 秒双路径兜底轮询。 */
+/** 空闲降频：连续多少轮没新增后再降频。 */
+const POLL_HOT_TICKS = 15;
+/** 降频后每几轮真跑一次（2s × 4 = 8s）。 */
+const POLL_COLD_EVERY = 4;
+
+/**
+ * E-2c（2026-12-06）：兜底轮询的节流器。
+ *
+ * ② 原来的问题：`setInterval(run, 2000)` 无条件跑两条注入路径——`iterateAllLeaves()` 全量枚举
+ *    + 一次 `querySelectorAll(".workspace-leaf-content")` 全 DOM 扫描，窗口在后台（最小化、
+ *    切走）也照跑，纯烧 CPU/电。
+ *
+ * 现在两条闸：① `document.hidden` 时整轮跳过（后台不工作，切回来由 visibilitychange 补一次）；
+ * ② 空闲降频：连续 15 轮（约 30s）都没有新增注入，就降成每 4 轮跑一次（8s）。
+ *
+ * **兜底语义不变**：真正保证"及时"的是 layout-change / active-leaf-change 的 120ms 防抖调用，
+ * 事件路径始终是热的；这里只是④那条"不依赖 leaf 枚举"的保险，最坏情况晚 8s，且仍然成立。
+ */
+export function createSwitcherPoller(plugin: any): { tick: () => number; run: (force?: boolean) => number; idle: () => number } {
+	let idleTicks = 0;
+	let skipped = 0;
+	const run = (force = false): number => {
+		if (!force && typeof document !== "undefined" && document.hidden) return 0;
+		const added = injectSidebarSwitchers(plugin) + injectFromDom(plugin);
+		skipped = 0;
+		idleTicks = added > 0 || force ? 0 : idleTicks + 1;
+		return added;
+	};
+	const tick = (): number => {
+		if (typeof document !== "undefined" && document.hidden) return 0;
+		if (idleTicks >= POLL_HOT_TICKS) {
+			skipped += 1;
+			if (skipped % POLL_COLD_EVERY !== 0) return 0;
+		}
+		return run();
+	};
+	return { tick, run, idle: () => idleTicks };
+}
+
+/** 在 onload 里调用：布局事件防抖 + 2 秒双路径兜底轮询（带 E-2c 节流）。 */
 export function registerSidebarViewSwitcher(plugin: any): void {
 	let timer: number | undefined;
-	const run = () => {
-		injectSidebarSwitchers(plugin);
-		injectFromDom(plugin);
-	};
+	const poller = createSwitcherPoller(plugin);
 	const schedule = () => {
 		if (timer !== undefined) window.clearTimeout(timer);
 		timer = window.setTimeout(() => {
 			timer = undefined;
-			run();
+			poller.run(true);
 		}, 120);
+	};
+	// 从后台切回前台：隐藏期间布局可能已经变过，事件未必补发，这里强制补一轮。
+	const onVisibility = () => {
+		if (typeof document !== "undefined" && !document.hidden) poller.run(true);
 	};
 	plugin.registerEvent(plugin.app.workspace.on("layout-change", schedule));
 	plugin.registerEvent(plugin.app.workspace.on("active-leaf-change", schedule));
 	plugin.app.workspace.onLayoutReady(schedule);
-	plugin.registerInterval(window.setInterval(run, 2000));
+	document.addEventListener("visibilitychange", onVisibility);
+	plugin.registerInterval(window.setInterval(() => poller.tick(), 2000));
 	plugin.register(() => {
 		if (timer !== undefined) window.clearTimeout(timer);
+		document.removeEventListener("visibilitychange", onVisibility);
 	});
 }

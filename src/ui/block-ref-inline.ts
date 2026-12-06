@@ -29,6 +29,8 @@ import {
 	BLOCK_REF_RE,
 	readGenericBody,
 	replaceBlockBody,
+	readHighlightBody,
+	replaceHighlightBody,
 	type BlockRefInfo,
 } from "../core/block-ref";
 import { showDupPop, type DupPopItem } from "./doc-dup-pop";
@@ -423,9 +425,9 @@ class BlockRefWidget extends WidgetType {
 		const info = this.state.info;
 		// 正文放进内层 span：Markdown 渲染会往里追加节点，编辑入口作为兄弟节点才不会被冲掉
 		el.textContent = "";
-		// 同步块标识：引用化产生的引用（generic 锚点）在正文前挂一枚「同步」小标签，
+		// 同步块标识：所有引用（generic / highlight 基准）在正文前挂一枚「同步」小标签，
 		// 与基准块段尾的「被 N 处引用」角标呼应（用户 2026-10-09：引用块只是淡底色，不够显眼）
-		if (info.kind === "generic") {
+		{
 			const sync = document.createElement("span");
 			sync.className = "vc-blockref-sync";
 			sync.textContent = "同步";
@@ -438,8 +440,8 @@ class BlockRefWidget extends WidgetType {
 		body.textContent = info.body;
 		el.appendChild(body);
 
-		// 引用化产生的「普通段落基准」可就地编辑（改写基准 → 所有引用一起变）；高亮块锚点跳过
-		if (info.kind === "generic") {
+		// 两种基准都可就地编辑（改写基准 → 所有引用一起变）：generic 普通段落 + highlight 高亮块 callout
+		{
 			const edit = document.createElement("span");
 			edit.className = "vc-blockref-edit";
 			edit.textContent = "✎";
@@ -968,7 +970,9 @@ function openRefEditor(plugin: VaultChangelog, info: BlockRefInfo, x: number, y:
 		// 用 vault.process 拿**最新**内容再改，避免与其它会话 / 同步并发打架
 		// 写锁：同步基准正文是整段替换，插件内多个入口同时改同一篇时必须串行
 		await withFileWriteLock(f.path, () => plugin.app.vault.process(f, (c) => {
-			const cur = readGenericBody(c, f.path, info.anchor);
+			const cur = info.kind === "highlight"
+				? readHighlightBody(c, info.anchor)
+				: readGenericBody(c, f.path, info.anchor);
 			if (cur === null) {
 				box[0] = "unsupported";
 				return c;
@@ -978,7 +982,9 @@ function openRefEditor(plugin: VaultChangelog, info: BlockRefInfo, x: number, y:
 				box[0] = "stale";
 				return c;
 			}
-			const next = replaceBlockBody(c, info.anchor, text);
+			const next = info.kind === "highlight"
+				? replaceHighlightBody(c, info.anchor, text)
+				: replaceBlockBody(c, info.anchor, text);
 			if (next === null) {
 				box[0] = "unsupported";
 				return c;
@@ -998,7 +1004,7 @@ function openRefEditor(plugin: VaultChangelog, info: BlockRefInfo, x: number, y:
 		if (box[0] === "stale") {
 			new Notice("基准内容已被改动，已取消保存（请重新打开编辑）");
 		} else if (box[0] === "unsupported") {
-			new Notice("这处不是可就地编辑的普通段落（可能是高亮块），请点引用跳到基准处编辑");
+			new Notice("这处结构不符合就地编辑条件（锚点不在段末 / callout 结构异常），请点引用跳到基准处编辑");
 		} else {
 			new Notice("没找到这段基准，可能已被删除或改动");
 			closeRefEditor();

@@ -42,11 +42,12 @@ describe("BH-21 变动浏览器头部三行重排", () => {
 		expect(/openMoreMenu\(/.test(src)).toBe(true);
 	});
 
-	it("展开/折叠全部仍留在第二行可见（高频批量操作）", () => {
-		expect(/text:\s*this\.collapsed\.size > 0 \? "展开全部" : "折叠全部"/.test(src)).toBe(
-			true,
-		);
+	it("展开/折叠全部仍留在第二行可见，且是两颗固定语义图标钮（2026-12-05）", () => {
+		// 文字二态钮（"展开全部 / 折叠全部" 同一颗）已废止：图标含义随状态翻转，用户点前猜不到。
+		expect(/text:\s*this\.collapsed\.size > 0 \? "展开全部" : "折叠全部"/.test(src)).toBe(false);
 		expect(/vc-fold-all-btn/.test(src)).toBe(true);
+		expect(/ICON_EXPAND_ALL, "全部展开 · 文件夹"/.test(src)).toBe(true);
+		expect(/ICON_COLLAPSE_ALL, "全部折叠 · 文件夹"/.test(src)).toBe(true);
 	});
 
 	it("状态筛选默认收起，点开才显示（且不是工具行的 flex item）", () => {

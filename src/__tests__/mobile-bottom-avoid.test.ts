@@ -1,52 +1,21 @@
-// 移动端底部遮挡护栏（2026-10-27 建立 / 2026-10-28 S0 全面收口）。
+// 移动端底部遮挡护栏（2026-10-27 建立 / 2026-10-28 S0 收口 / 2026-12-02 X-01 通用骨架）。
 //
 // 真实问题：Obsidian 手机端底部有一条固定工具栏（`< > 🔍 ＋ ☰` 一排，实测 56–80px）再叠加设备
-// 安全区，视图滚到底时最后一行被压住、点不到。人工验收 22 页里 10+ 个视图都命中
-// （看板 / 变动日历 / 书架 / 变动浏览器 / 读书日历 / 未完成笔记 / 收件箱 / 文档标记 /
-//  跨文档大纲 / 同步块）。
+// 安全区，视图滚到底时最后一行被压住、点不到。人工验收 22 页里 10+ 个视图都命中。
 //
-// 收口前：只有 8 个根类各自在 `@media` 里裸写 `calc(100px + env(...))`，另外 12 个视图 0 避让，
-// 且断点混用 500 / 640。现在统一为：
-//   ① 令牌 `--vc-bottom-safe`（唯一来源，定义在「设计令牌」块）
-//   ② 文件末尾一个 `@media (max-width: 640px)` 区块，一次点名 20 个视图根类 + 2 个内层滚动体
-// 这两条是护栏：令牌被改名 / 值被改小、或某视图被漏掉 / 有人又在别处裸写 100px，都会红。
+// 收口前：只有 8 个根类各自裸写 `calc(100px + env(...))`，另外 12 个视图 0 避让。
+// 2026-10-28 改为「令牌 + 20 个根类逐个点名」；2026-12-02 再收口为通用骨架：
+//   ① 令牌 `--vc-bottom-safe`（唯一来源）
+//   ② registry.ts 给每个视图 containerEl 加 `.vc-owned-view`，底部让位统一打在
+//      `.vc-owned-view > .view-content` 上，新视图接注册即自动继承；
+//   ③ 只有根 `overflow:hidden` 的 C 组仍单独打在内层滚动体 `.vc-cw-flow` / `.vc-pt-body`。
+// 护栏：令牌被改名/改小、通用入口被删、C 组兜底丢失，都会红。
 import * as fs from "fs";
 import * as path from "path";
 
 const CSS_PATH = path.join(__dirname, "../styles.css");
 const TOKEN = "--vc-bottom-safe";
 const TOKEN_VALUE = "calc(100px + env(safe-area-inset-bottom, 0px))";
-
-/**
- * registry.ts 注册 20 个视图：其中 18 个把 padding 打在视图根类上，
- * 另 2 个（卡片工作台 .vc-cw / 属性树 .vc-pt-root）根类 `overflow:hidden`，
- * padding 会被裁掉 → 打在内层滚动体 `.vc-cw-flow` / `.vc-pt-body` 上。合计 20 个选择器。
- */
-const ROOTS = [
-	// A 组：根类本身就是滚动容器
-	".vc-panel",
-	".vc-explorer",
-	".vc-dashboard",
-	".vc-calendar-root",
-	".vc-reading-profile",
-	".vc-km",
-	".vc-tag-tree",
-	".vc-task-root",
-	// B 组：根类只是内容块，滚动交给外层 .view-content
-	".vc-bookshelf-root",
-	".vc-search-view",
-	".vc-capture-view",
-	".vc-sref-root",
-	".vc-rc-root",
-	".vc-inc-root",
-	".vc-ul-root",
-	".vc-dpr-root",
-	".vc-outline-by-date-view",
-	".vc-staging-root",
-	// C 组：根类 overflow:hidden，padding 打在根上会被裁掉 → 必须打在内层滚动体
-	".vc-cw-flow",
-	".vc-pt-body",
-];
 
 function stripComments(css: string): string {
 	return css.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "));
@@ -76,7 +45,7 @@ function blocksOf(css: string, prefix: string): string[] {
 	return out;
 }
 
-describe("移动端底部避让（S0 统一收口）", () => {
+describe("移动端底部避让（通用骨架收口）", () => {
 	const css = stripComments(fs.readFileSync(CSS_PATH, "utf8"));
 
 	it("令牌 --vc-bottom-safe 有定义，且值仍覆盖手机工具栏 + 安全区", () => {
@@ -88,15 +57,16 @@ describe("移动端底部避让（S0 统一收口）", () => {
 		expect(hits).toBe(1);
 	});
 
-	it("统一区块点名全部 20 个根类 / 内层滚动体，且都用 var(--vc-bottom-safe)", () => {
+	it("统一区块按注册入口命中所有视图，C 组内层滚动体单独兜底", () => {
 		const blocks = blocksOf(css, "@media (max-width: 640px)").filter((b) =>
 			b.includes(`padding-bottom: var(${TOKEN})`),
 		);
 		expect(blocks.length).toBeGreaterThan(0);
 		const merged = blocks.join("\n");
-		for (const sel of ROOTS) {
-			expect(merged).toContain(sel);
-		}
-		expect(ROOTS).toHaveLength(20);
+		// 所有走 registry 的视图（containerEl 带 vc-owned-view）统一由 .view-content 让位
+		expect(merged).toContain("body.is-mobile .vc-owned-view > .view-content");
+		// 根 overflow:hidden 的 C 组仍必须单独打在内层滚动体
+		expect(merged).toContain(".vc-cw-flow");
+		expect(merged).toContain(".vc-pt-body");
 	});
 });

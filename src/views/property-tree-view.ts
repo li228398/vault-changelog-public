@@ -35,6 +35,7 @@ import { promptText, runBulkAction } from "../ui/prop-bulk-actions";
 import { PropertyIgnoreModal } from "../ui/property-ignore-modal";
 import { TAG_TREE_VIEW_TYPE } from "./tag-tree-view";
 import { buildHeaderCard } from "../ui/header-card";
+import { expandCollapseButtons } from "../ui/expand-collapse";
 import { isHeadCollapsed, setHeadCollapsed } from "../ui/head-collapse";
 import type { MoreMenuItem } from "../ui/more-menu";
 
@@ -315,6 +316,19 @@ export class PropertyTreeView extends ItemView {
 					on: this.cardFilter === "orphan",
 					onClick: () => toggleCardFilter("orphan"),
 				},
+				// 2026-12-03：卡头放两颗**固定语义**的图标（展开 / 折叠），不再一颗变脸 ——
+				// 一颗按钮两种语义就是"点展开也能折叠"的来源。没意义的那颗置灰。
+				...expandCollapseButtons({
+					canExpand: this.isAllFolded(),
+					canCollapse: true,
+					expandTitle:
+						this.mode === "byFolder"
+							? "展开全部文件夹"
+							: "展开全部属性（只展到值级，不展开文件，避免高基数撑爆侧栏）",
+					collapseTitle: this.mode === "byFolder" ? "折叠全部文件夹" : "折叠全部属性",
+					onExpand: () => this.expandCollapseAll(true),
+					onCollapse: () => this.expandCollapseAll(false),
+				}),
 			],
 			more: this.headMoreItems(),
 			collapsed: isHeadCollapsed(this.plugin, "propertyTree"),
@@ -475,18 +489,16 @@ export class PropertyTreeView extends ItemView {
 			});
 		}
 
-		// 全局展开 / 折叠是**高频**操作，必须常驻可见（上一轮收进 ⋯ 菜单后被当成「没有这个功能」）。
-		// 按钮文案按当前折叠状态自适应：有折叠项 →「展开全部」，全展开 →「折叠全部」。
-		const folded = this.mode === "byFolder" ? this.folderCollapsed.size > 0 : this.collapsed.size > 0;
-		const expBtn = bar.createEl("button", { cls: "vc-pt-btn vc-pt-expand", text: folded ? "展开全部" : "折叠全部" });
-		expBtn.title =
-			this.mode === "byFolder"
-				? "展开全部 = 展开所有文件夹"
-				: "展开全部只展到值级，不展开文件（避免高基数属性撑爆侧栏）";
-		expBtn.addEventListener("click", () => this.expandCollapseAll(folded));
+		// 全局展开 / 折叠已上移到**卡头**（2026-12-03）：卡体会随「收起」消失，而这是高频操作；
+		// 卡头那颗图标按钮收起后仍然点得到，和「全部 / 孤儿」筛选同处一级。卡体不再重复放一颗。
 
 		// 低频操作（排序 / 只看可疑 / 标签分层·含子级 / 忽略 / 刷新）已移到**卡头**的 ⋯，
 		// 卡体里不再放第二颗「更多」——同一件事不留两个入口（2026-11-02）。
+	}
+
+	/** 当前是否「已经收起过」——决定卡头那颗按钮是「展开」还是「折叠」（口径与原卡体按钮一致）。 */
+	private isAllFolded(): boolean {
+		return this.mode === "byFolder" ? this.folderCollapsed.size > 0 : this.collapsed.size > 0;
 	}
 
 	/** 展开 / 折叠全部（按属性模式只展到值级，不展开文件 —— 避免高基数属性撑爆侧栏）。 */
@@ -595,6 +607,18 @@ export class PropertyTreeView extends ItemView {
 					sub: hiddenKeys.length
 						? "点「忽略属性…」管理，或关闭部分忽略规则。"
 						: "在笔记 frontmatter 里加属性后，这里会长出它们的分布。",
+					// 零命中时头卡可能已随滚动收起，就地给退路，别让用户回到顶部找「×」
+					...(q
+						? {
+								action: {
+									label: "清空搜索",
+									onClick: () => {
+										this.filterText = "";
+										this.render();
+									},
+								},
+							}
+						: {}),
 				}),
 			);
 			return;
@@ -855,9 +879,6 @@ export class PropertyTreeView extends ItemView {
 		if (!usage) return false;
 		return Array.from(usage.kinds).some((k) => this.isKindIgnored(k));
 	}
-	private ignoredCount(): number {
-		return this.ignoredNames().length + this.ignoredKinds().length;
-	}
 	private async ignoreName(key: string): Promise<void> {
 		if (this.isNameIgnored(key)) return;
 		this.plugin.settings.propertyTreeIgnored.push(key);
@@ -1078,11 +1099,22 @@ export class PropertyTreeView extends ItemView {
 			const nameEl = row.createSpan({ cls: "vc-pt-file-name" });
 			appendHighlighted(nameEl, path.split("/").pop() ?? path, this.filterText.trim().toLowerCase());
 			row.title = path;
-			row.addEventListener("click", (e) => {
+			// 键盘可达：上层树行都有 role/tabIndex/Enter，文件行是最后一环，不能断在这里。
+			row.setAttribute("role", "button");
+			row.tabIndex = 0;
+			row.setAttribute("aria-label", `打开 ${path}`);
+			const open = (e: Event) => {
 				e.stopPropagation();
 				// 打开后把这一行标为「当前」：回到侧栏时能看出刚点的是哪篇
 				this.setCurrent("f:" + path, row);
 				this.openPath(path);
+			};
+			row.addEventListener("click", open);
+			row.addEventListener("keydown", (e) => {
+				if (e.key === "Enter" || e.key === " ") {
+					e.preventDefault();
+					open(e);
+				}
 			});
 		}
 	}

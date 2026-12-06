@@ -1,3 +1,4 @@
+import { setEmojiIcon } from "./emoji-icon-map";
 // 日报的「渲染 + 复制 + 存为笔记」三件套。
 //
 // 为什么单独一份：
@@ -22,7 +23,7 @@ export function renderReportInto(host: HTMLElement, r: DailyReport): void {
 			cls: "vc-report-sec" + (s.tone && s.tone !== "normal" ? ` is-${s.tone}` : ""),
 		});
 		const h = sec.createDiv({ cls: "vc-report-sec-head" });
-		h.createSpan({ cls: "vc-report-sec-ico", text: s.icon });
+		h.createSpan({ cls: "vc-report-sec-ico" }); setEmojiIcon(h.lastElementChild as HTMLElement, s.icon);
 		h.createSpan({ cls: "vc-report-sec-title", text: s.title });
 		const ul = sec.createEl("ul", { cls: "vc-report-list" });
 		for (const line of s.lines) ul.createEl("li", { text: line });

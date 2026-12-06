@@ -8,8 +8,9 @@
 // 提供两种修复方式：
 //   · 一键修复——批量处理全部（需再点一次确认）；
 //   · 逐条修复——每篇一条，附前后对照，逐个点「修复此篇」，可控性最高。
-import { App, Modal, Notice, TFile, normalizePath } from "obsidian";
+import { App, Notice, TFile, normalizePath } from "obsidian";
 import type VaultChangelog from "../main";
+import { ModalShell, buildSectionCard } from "./modal-shell";
 import {
 	repairFrontmatterText,
 	scanFrontmatterIssues,
@@ -49,7 +50,7 @@ interface FmtRules {
 	collapseSpaces: boolean;
 }
 
-export class NoteHealthModal extends Modal {
+export class NoteHealthModal extends ModalShell {
 	private plugin: VaultChangelog;
 	private includeMeta = true;
 	/** 扫描范围：全库 / 当前笔记。 */
@@ -81,43 +82,53 @@ export class NoteHealthModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.addClass("vc-nh");
-		contentEl.createEl("h3", { text: "笔记体检 · 格式校正 + 元数据修复" });
-		contentEl.createEl("p", {
+		// P6（2026-12-05）收进外壳：原来是一个裸 Modal，标题 + 一大段说明 + 七行勾选 + 状态 + 列表 +
+		// 三个按钮全平铺，扫一眼看不出"先做什么、做完看哪里"。现在拆成两张分节卡：
+		// 「扫描什么」（范围 + 规则 + 开始扫描）/「体检结果」（状态行 + 列表），修复类按钮进底栏。
+		const body = this.buildShell("笔记体检", "stethoscope", { size: "lg" });
+		body.addClass("vc-nh");
+
+		body.createDiv({
 			cls: "vc-nh-desc",
 			text:
-				"一处修复两类问题：① 元数据——被 Obsidian Linter 等写成「本地化长日期」的属性值，" +
-				"以及让整块 frontmatter 变成非法 YAML 的 {} 根节点行（它会让阅读状态/进度等书架数据整体读不到）；" +
-				"② 文本格式——PDF 复制带来的 CJK 之间多余空格、全角空格、零宽字符。" +
-				"扫描只读；写入前自动把原文备份到导出目录的 JSON，可随时对照还原。",
+				"一处修两类问题：元数据（本地化长日期、会让 frontmatter 变非法 YAML 的 {} 根节点）" +
+				"与文本格式（CJK 空格、全角空格、零宽字符）。扫描只读，写入前自动备份原文。",
 		});
 
-		const scopeRow = contentEl.createDiv({ cls: "vc-nh-scanrow" });
-		scopeRow.createSpan({ text: "扫描范围：" });
+		// ── 卡 1：扫描什么 ──────────────────────────────────────
+		const scanBody = buildSectionCard(body, {
+			title: "扫描什么",
+			icon: "list-checks",
+			badge: "可多选",
+		});
+
+		const scopeChips = scanBody.createDiv({ cls: "vc-nh-chips" });
 		const mkScope = (v: "all" | "current", label: string): void => {
-			const lab = scopeRow.createEl("label", { cls: "vc-nh-opt" });
+			const lab = scopeChips.createEl("label", { cls: "vc-nh-chip" });
 			const inp = lab.createEl("input", { type: "radio" });
 			inp.name = "vc-nh-scope";
 			inp.checked = this.scanScope === v;
+			lab.toggleClass("is-on", inp.checked);
 			inp.addEventListener("change", () => {
-				if (inp.checked) {
-					this.scanScope = v;
-					this.reset();
-				}
+				if (!inp.checked) return;
+				this.scanScope = v;
+				for (const el of Array.from(scopeChips.children)) el.removeClass("is-on");
+				lab.addClass("is-on");
+				this.reset();
 			});
 			lab.createSpan({ text: label });
 		};
 		mkScope("all", "全库");
 		mkScope("current", "当前笔记");
 
-		const opts = contentEl.createDiv({ cls: "vc-nh-opts" });
-		this.chk(opts, "元数据（本地化日期 / 空 {} 根节点）", this.includeMeta, (v) => {
+		const metaGroup = scanBody.createDiv({ cls: "vc-nh-group" });
+		metaGroup.createDiv({ cls: "vc-nh-group-title", text: "元数据" });
+		this.chk(metaGroup, "本地化日期 / 空 {} 根节点", this.includeMeta, (v) => {
 			this.includeMeta = v;
 			this.reset();
 		});
-		const dateRow = opts.createEl("label", { cls: "vc-nh-opt vc-nh-opt-sub" });
-		dateRow.createSpan({ text: "日期写法：" });
+		const dateRow = metaGroup.createEl("label", { cls: "vc-nh-opt vc-nh-opt-sub" });
+		dateRow.createSpan({ text: "日期写成：" });
 		const sel = dateRow.createEl("select", { cls: "dropdown vc-nh-fmt" });
 		for (const [v, t] of FMTS) {
 			const o = sel.createEl("option", { text: t });
@@ -130,25 +141,30 @@ export class NoteHealthModal extends Modal {
 			this.setStatus("日期写法已切换，请重新扫描。");
 		});
 
-		this.chk(opts, "格式·安全档：CJK 之间多余空格", this.rules.cjkSpace, (v) => {
+		const safeGroup = scanBody.createDiv({ cls: "vc-nh-group" });
+		safeGroup.createDiv({ cls: "vc-nh-group-title", text: "格式 · 安全档（改了也不会动语义）" });
+		this.chk(safeGroup, "CJK 之间多余空格", this.rules.cjkSpace, (v) => {
 			this.rules.cjkSpace = v;
 			this.reset();
 		});
-		this.chk(opts, "格式·安全档：全角空格 U+3000", this.rules.fullWidthSpace, (v) => {
+		this.chk(safeGroup, "全角空格 U+3000", this.rules.fullWidthSpace, (v) => {
 			this.rules.fullWidthSpace = v;
 			this.reset();
 		});
-		this.chk(opts, "格式·安全档：零宽字符 / BOM / 不换行空格", this.rules.zeroWidth, (v) => {
+		this.chk(safeGroup, "零宽字符 / BOM / 不换行空格", this.rules.zeroWidth, (v) => {
 			this.rules.zeroWidth = v;
 			this.reset();
 		});
-		this.chk(opts, "格式·安全档：行内连续空格压成一个", this.rules.collapseSpaces, (v) => {
+		this.chk(safeGroup, "行内连续空格压成一个", this.rules.collapseSpaces, (v) => {
 			this.rules.collapseSpaces = v;
 			this.reset();
 		});
+
+		const riskGroup = scanBody.createDiv({ cls: "vc-nh-group" });
+		riskGroup.createDiv({ cls: "vc-nh-group-title", text: "格式 · 谨慎档" });
 		this.chk(
-			opts,
-			"格式·断行合并（谨慎：可能误合并小标题，建议配合「逐条修复」）",
+			riskGroup,
+			"段落内异常断行合并（可能误合并小标题，建议先用「逐条修复」）",
 			this.rules.mergeBreaks,
 			(v) => {
 				this.rules.mergeBreaks = v;
@@ -156,25 +172,32 @@ export class NoteHealthModal extends Modal {
 			},
 		);
 
-		const scanRow = contentEl.createDiv({ cls: "vc-nh-scanrow" });
+		const scanRow = scanBody.createDiv({ cls: "vc-nh-scanrow" });
+		scanRow.createSpan({ cls: "vc-nh-scan-hint", text: "扫描只读，不改任何文件。" });
 		const scanBtn = scanRow.createEl("button", { text: "开始扫描", cls: "mod-cta" });
 		scanBtn.addEventListener("click", () => void this.scan());
 
-		this.statusEl = contentEl.createDiv({ cls: "vc-nh-status" });
-		this.listEl = contentEl.createDiv({ cls: "vc-nh-list" });
+		// ── 卡 2：体检结果 ──────────────────────────────────────
+		const resBody = buildSectionCard(body, {
+			title: "体检结果",
+			icon: "clipboard-check",
+			badge: "扫描后填充",
+		});
+		this.statusEl = resBody.createDiv({ cls: "vc-nh-status" });
+		this.listEl = resBody.createDiv({ cls: "vc-nh-list" });
 
-		const foot = contentEl.createDiv({ cls: "vc-nh-foot" });
-		this.batchBtn = foot.createEl("button", { text: "一键修复全部", cls: "mod-warning" });
+		// 修复类动作（会写文件）统一进底栏，和「关闭」放一起，避免散落在正文两处
+		this.batchBtn = this.footEl.createEl("button", { text: "一键修复全部", cls: "mod-warning" });
 		this.batchBtn.disabled = true;
 		this.batchBtn.addEventListener("click", () => void this.fixAll());
-		this.eachBtn = foot.createEl("button", { text: "逐条修复" });
+		this.eachBtn = this.footEl.createEl("button", { text: "逐条修复" });
 		this.eachBtn.disabled = true;
 		this.eachBtn.addEventListener("click", () => {
 			this.eachMode = !this.eachMode;
 			this.eachBtn.textContent = this.eachMode ? "返回总览" : "逐条修复";
 			this.renderList();
 		});
-		const closeBtn = foot.createEl("button", { text: "关闭" });
+		const closeBtn = this.footEl.createEl("button", { text: "关闭" });
 		closeBtn.addEventListener("click", () => this.close());
 
 		this.setStatus("勾选要体检的内容，点「开始扫描」。");

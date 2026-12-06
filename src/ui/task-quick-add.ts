@@ -10,6 +10,7 @@
 import { Notice, Modal, MarkdownView, type App } from "obsidian";
 import { emptyTaskLine, formatTaskDate, shiftTaskDate, TASK_DUE_MARK, taskLine } from "../core/quick-task";
 import type VaultChangelog from "../main";
+import { ModalShell } from "./modal-shell";
 
 export interface QuickTaskResult {
 	text: string;
@@ -25,7 +26,7 @@ const DATE_CHOICES: Array<{ label: string; days: number | null }> = [
 	{ label: "不设到期", days: null },
 ];
 
-export class TaskQuickAddModal extends Modal {
+export class TaskQuickAddModal extends ModalShell {
 	private text = "";
 	/** 默认「今天」：绝大多数任务都是今天要动的，少按一下。 */
 	private dateIndex = 0;
@@ -40,11 +41,11 @@ export class TaskQuickAddModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.empty();
+		// P8（2026-12-05）：收进外壳（sm 420）。原来 h3 + 自建按钮行；
+		// 另外 Esc / 点 × 关闭时 ask() 的 Promise 永远不 resolve，这次一并收掉。
+		const contentEl = this.buildShell("新建任务", "check-square", { size: "sm" });
 		contentEl.addClass("vc-quick-task");
 
-		contentEl.createEl("h3", { text: "新建任务", cls: "vc-quick-task-title" });
 		if (this.targetLabel) {
 			contentEl.createDiv({ text: this.targetLabel, cls: "vc-quick-task-hint" });
 		}
@@ -78,13 +79,12 @@ export class TaskQuickAddModal extends Modal {
 			buttons.push(b);
 		});
 
-		const row = contentEl.createDiv({ cls: "vc-quick-task-actions" });
-		const cancel = row.createEl("button", { text: "取消" });
+		const cancel = this.footEl.createEl("button", { text: "取消" });
 		cancel.addEventListener("click", () => {
 			this.resolveFn(null);
 			this.close();
 		});
-		const ok = row.createEl("button", { text: "插入", cls: "mod-cta" });
+		const ok = this.footEl.createEl("button", { text: "插入", cls: "mod-cta" });
 		ok.addEventListener("click", () => this.submit());
 
 		input.focus();
@@ -99,6 +99,8 @@ export class TaskQuickAddModal extends Modal {
 
 	onClose(): void {
 		this.contentEl.empty();
+		// 用户按 Esc / 点 × 关闭时也要把 Promise 收掉，否则调用方一直挂着
+		this.resolveFn(null);
 	}
 
 	/** 打开并等结果（取消为 null）。 */

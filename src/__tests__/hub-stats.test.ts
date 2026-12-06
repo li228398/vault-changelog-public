@@ -2,11 +2,15 @@
  * 三插件中枢 · 数据聚合纯函数测试（2026-11-26）
  */
 import {
+	buildActionItems,
 	buildCrossMatrix,
 	rankPriorityItems,
 	computePulse,
 	countBlockers,
 	collectPrioritySeeds,
+	filterSnoozedItems,
+	parseSnoozed,
+	snoozeStorageKey,
 	type HubFileRow,
 	type HubTaskLane,
 	type HubPriorityItem,
@@ -58,24 +62,25 @@ describe("rankPriorityItems", () => {
 		target: {},
 	});
 
-	it("按逾期 > 阅读逾期 > 今天 > 复习 > 收件箱 > 重复 > 无日期排序", () => {
+	it("按逾期 > 阅读逾期 > 今天 > 复习 > 未解问题 > 收件箱 > 重复 > 无日期排序", () => {
 		const items = [
 			mk("undated", "todo-undated"),
 			mk("dup", "dup-task"),
 			mk("inbox", "inbox"),
+			mk("question", "question-open"),
 			mk("review", "review-due"),
 			mk("today", "todo-today"),
 			mk("reading", "overdue-reading"),
 			mk("overdue", "todo-overdue"),
 		];
 		expect(rankPriorityItems(items).map((x) => x.kind)).toEqual([
-			"todo-overdue",
 			"overdue-reading",
+			"todo-overdue",
 			"todo-today",
 			"review-due",
+			"question-open",
 			"inbox",
 			"dup-task",
-			"todo-undated",
 		]);
 	});
 
@@ -114,12 +119,13 @@ describe("computePulse / countBlockers", () => {
 		expect(computePulse(emptyLane(), buildCrossMatrix([]), -5).weekChanged).toBe(0);
 	});
 
-	it("阻塞项只算逾期阅读与待复习到期", () => {
+	it("阻塞项算逾期阅读 / 逾期待办 / 待复习到期三类，普通待办不算", () => {
 		const lane = emptyLane();
 		lane.vault.overdueReading = 2;
+		lane.vault.overdueTodo = 3;
 		lane.highlight.dueReview = 5;
 		lane.vault.todo = 99;
-		expect(countBlockers(lane)).toBe(7);
+		expect(countBlockers(lane)).toBe(10);
 	});
 });
 
@@ -137,5 +143,44 @@ describe("collectPrioritySeeds", () => {
 		expect(seeds.filter((s) => s.kind === "inbox")).toHaveLength(4);
 		// id 不重复
 		expect(new Set(seeds.map((s) => s.id)).size).toBe(seeds.length);
+	});
+});
+
+describe("buildActionItems", () => {
+	it("八类候选按优先级排序，最多 7 条，复习与未解问题带跳转", () => {
+		const lane = emptyLane();
+		lane.vault = { todo: 9, overdueReading: 2, overdueTodo: 1, inbox: 3, planDue: 2 };
+		lane.outline = { installed: true, pending: 4 };
+		lane.highlight = { installed: true, inbox: 5, dueReview: 6, openQuestions: 2 };
+		const items = buildActionItems(lane);
+		expect(items).toHaveLength(7);
+		// 2026-12-05 P1-3：新增「未解问题」，排在复习之后、收件箱之前；容量仍是 7 条
+		expect(items.map((i) => i.kind)).toEqual([
+			"overdue-reading", "todo-overdue", "todo-today",
+			"review-due", "question-open", "inbox", "dup-task",
+		]);
+		expect(items[3].target.command).toBe("obsidian-highlight-blocks:memory-eco-open");
+		expect(items[4].target.command).toBe("obsidian-highlight-blocks:field-manor-open");
+		expect(items[5].detail).toBe("8 项待分流（另有「待清理」区需单独处理）");
+	});
+
+	it("空泳道不生成任何行动项", () => {
+		expect(buildActionItems(emptyLane())).toEqual([]);
+	});
+});
+
+describe("snooze helpers", () => {
+	const mk = (id: string): HubPriorityItem => ({ id, kind: "inbox", title: id, detail: "", target: {} });
+
+	it("键按天滚动，坏数据不炸", () => {
+		expect(snoozeStorageKey("2026-11-26")).toBe("vc-hub-snoozed-2026-11-26");
+		expect([...parseSnoozed(null)]).toEqual([]);
+		expect([...parseSnoozed("{bad")]).toEqual([]);
+		expect([...parseSnoozed('["a", 2, "b"]')]).toEqual(["a", "b"]);
+	});
+
+	it("稍后的条目当天从清单过滤掉", () => {
+		const items = [mk("a"), mk("b")];
+		expect(filterSnoozedItems(items, new Set(["a"])).map((i) => i.id)).toEqual(["b"]);
 	});
 });

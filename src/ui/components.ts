@@ -1,3 +1,4 @@
+import { setEmojiIcon } from "./emoji-icon-map";
 // 共享 UI 组件：统计卡片、月度日历热力图、按日变更日志、过滤胶囊、状态图标。
 // 纯 DOM 构建，被三个视图（panel / dashboard / explorer）复用，不依赖具体后端。
 // 数据来自 ChangeSource（getMonthEntries / getFileChanges），过滤来自 ChangelogState。
@@ -8,6 +9,7 @@ import type {
 	FileChange,
 } from "../models";
 import type { ChangelogState } from "../store";
+import type { KeywordDrift } from "../core/keyword-drift";
 import { setTooltip, setIcon } from "obsidian";
 import { ChangelogEventType, eventBadge } from "../events";
 import { changeCapsule, isMajorChange } from "./classify";
@@ -623,7 +625,7 @@ export function buildDailyLog(
 		if (onboarding) {
 			wrap.appendChild(buildOnboarding());
 		} else {
-			wrap.appendChild(buildEmptyState({ icon: "layers", text: "本月暂无变更", compact: true }));
+			wrap.appendChild(buildEmptyState({ icon: "layers", text: "本月暂无变更", sub: "这个月还没有记录到笔记变动；编辑笔记后会自动出现在这里。", compact: true }));
 		}
 		return wrap;
 	}
@@ -736,7 +738,7 @@ export function buildDailyLog(
 				const li = document.createElement("li");
 				// 状态类驱动左侧颜色条：绿=新增 / 黄=变动 / 红=删除
 				li.className =
-					"vc-file-row is-" +
+					"vc-file-row fl-row fl-row--md is-" +
 					c.status +
 					(major ? " vc-major" : " vc-minor");
 				// 上下排布：标题行（状态图标 + 名称）在上，统计数字在下
@@ -882,7 +884,7 @@ export function buildPublishSection(opts: {
 	wrap.appendChild(title);
 
 	if (opts.workingFiles.length === 0) {
-		wrap.appendChild(buildEmptyState({ icon: "layers", text: "工作区无待提交变更", compact: true }));
+		wrap.appendChild(buildEmptyState({ icon: "layers", text: "工作区无待提交变更", sub: "当前改动都已提交；有新编辑后再回来看。", compact: true }));
 		return wrap;
 	}
 
@@ -951,6 +953,8 @@ export function buildPublishSection(opts: {
 export interface CardOptions {
 	icon?: string;
 	title: string;
+	/** 标题下一行小字说明（2026-12-05 · p5 定稿档）：不传则 DOM 与原来完全一致。 */
+	sub?: string;
 	content: HTMLElement;
 	actions?: HTMLElement[];
 	onClick?: () => void; // 可点击下钻（如字数卡片）
@@ -975,7 +979,14 @@ export function buildCard(opts: CardOptions): HTMLElement {
 		const svg = ico.querySelector("svg");
 		if (!svg || svg.children.length === 0) ico.textContent = opts.icon;
 	}
-	head.createEl("span", { cls: "vc-card-title", text: opts.title });
+	if (opts.sub) {
+		// 有副标题时把「标题 + 小字」收进一个纵向块，标题本身的 class 不变（既有选择器照旧命中）
+		const titles = head.createEl("div", { cls: "vc-card-titles" });
+		titles.createEl("span", { cls: "vc-card-title", text: opts.title });
+		titles.createEl("span", { cls: "vc-card-sub", text: opts.sub });
+	} else {
+		head.createEl("span", { cls: "vc-card-title", text: opts.title });
+	}
 	if (opts.actions && opts.actions.length) {
 		const actions = head.createEl("div", { cls: "vc-card-actions" });
 		opts.actions.forEach((a) => actions.appendChild(a));
@@ -1376,6 +1387,7 @@ export function buildWritingProfile(
 	goalFile = 0,
 	prevChanges: FileChange[] = [],
 	prev2Changes: FileChange[] = [],
+	keywordDrift: KeywordDrift | null = null,
 ): HTMLElement {
 	const wrap = document.createElement("div");
 	wrap.className = "vc-wprofile";
@@ -1497,7 +1509,7 @@ export function buildWritingProfile(
 
 	// 主题漂移检测（本月 vs 上月文件夹重心变化）
 	left.appendChild(
-		buildDriftHint(changes, prevChanges, prev2Changes),
+		buildDriftHint(changes, prevChanges, prev2Changes, keywordDrift),
 	);
 
 	wrap.appendChild(left);
@@ -1585,6 +1597,20 @@ function buildPeakTimeHint(hourHist: number[], total: number): HTMLElement {
 	return wrap;
 }
 
+/** VC-R3 关键词维度：一句话补在文件夹漂移下方；无数据显示「—」不伪造。 */
+function appendKeywordDrift(wrap: HTMLElement, drift: KeywordDrift | null): void {
+	const line = wrap.createDiv({ cls: "vc-drift-keywords" });
+	if (!drift || (!drift.up && !drift.down)) {
+		line.textContent = "关键词重心 —（暂无足够的标签数据）";
+		return;
+	}
+	const parts: string[] = ["关键词重心"];
+	if (drift.up) parts.push(`↑ ${drift.up.key} +${drift.up.pp}%`);
+	if (drift.down) parts.push(`↓ ${drift.down.key} ${drift.down.pp}%`);
+	parts.push(`（${drift.keywordCount} 个关键词）`);
+	line.textContent = parts.join(" · ");
+}
+
 /**
  * 主题漂移检测：比较本月与上月（及上上月）顶层文件夹重心变化。
  * 找出占比上升最大 / 下降最大的文件夹，生成一句漂移描述。
@@ -1593,6 +1619,7 @@ function buildDriftHint(
 	cur: FileChange[],
 	prev: FileChange[],
 	prev2: FileChange[],
+	keywordDrift: KeywordDrift | null = null,
 ): HTMLElement {
 	const wrap = document.createElement("div");
 	wrap.className = "vc-wprofile-drift";
@@ -1605,6 +1632,7 @@ function buildDriftHint(
 	if (!prevShare) {
 		const note = wrap.createDiv({ cls: "vc-drift-note" });
 		note.textContent = "暂无上月数据，积累一个月后可检测主题重心变化";
+		appendKeywordDrift(wrap, keywordDrift);
 		return wrap;
 	}
 
@@ -1643,6 +1671,7 @@ function buildDriftHint(
 	if (upD <= 1 && downD >= -1) {
 		const stable = driftBody.createDiv({ cls: "vc-drift-stable" });
 		stable.textContent = "主题重心稳定，无明显漂移";
+		appendKeywordDrift(wrap, keywordDrift);
 		return wrap;
 	}
 	const parts: HTMLElement[] = [];
@@ -1673,6 +1702,7 @@ function buildDriftHint(
 		bar.title = `${f}：${n} 次变更`;
 		row.createDiv({ cls: "vc-drift-bar-val", text: String(n) });
 	}
+	appendKeywordDrift(wrap, keywordDrift);
 	return wrap;
 }
 
@@ -2080,7 +2110,7 @@ export function buildInsightContent(opts: InsightOpts): HTMLElement {
 		const sl = c.createDiv({ cls: "vc-insight-suggest" });
 		for (const s of sugs) {
 			const it = sl.createDiv({ cls: "vc-insight-sug" });
-			it.createSpan({ cls: "vc-insight-sug-ico", text: s.icon });
+			it.createSpan({ cls: "vc-insight-sug-ico" }); setEmojiIcon(it.lastElementChild as HTMLElement, s.icon);
 			it.createSpan({ cls: "vc-insight-sug-txt", text: s.text });
 		}
 	}
@@ -2140,29 +2170,29 @@ export function buildMonthlySuggestions(opts: {
 
 	if (opts.isCurMonth) {
 		if (!hasActive) {
-			out.push({ icon: "🌱", text: "这个月还没动笔，先写 100 字热热身。" });
+			out.push({ icon: "sprout", text: "这个月还没动笔，先写 100 字热热身。" });
 		} else if (!todayActive) {
-			out.push({ icon: "✍️", text: "今天还没记录，花 10 分钟补上今天的进度。" });
+			out.push({ icon: "pen-line", text: "今天还没记录，花 10 分钟补上今天的进度。" });
 		} else {
-			out.push({ icon: "✅", text: `今天已 +${fmtCount(opts.net)} 字，保持手感。` });
+			out.push({ icon: "check-circle", text: `今天已 +${fmtCount(opts.net)} 字，保持手感。` });
 		}
 		if (opts.streakCurrent >= 3) {
-			out.push({ icon: "🔥", text: `已连续 ${opts.streakCurrent} 天，今天别断。` });
+			out.push({ icon: "flame", text: `已连续 ${opts.streakCurrent} 天，今天别断。` });
 		}
 	} else if (hasActive) {
-		out.push({ icon: "📚", text: "历史月份已封存，可回看当时的写作节奏。" });
+		out.push({ icon: "book-open", text: "历史月份已封存，可回看当时的写作节奏。" });
 	} else {
-		out.push({ icon: "🔍", text: "整月无变动，检查数据是否完整。" });
+		out.push({ icon: "search", text: "整月无变动，检查数据是否完整。" });
 	}
 
 	if (opts.goal > 0) {
 		if (opts.pct >= 100) {
-			out.push({ icon: "🏆", text: "已达成月度字数目标，了不起！" });
+			out.push({ icon: "trophy", text: "已达成月度字数目标，了不起！" });
 		} else if (opts.pct >= 70) {
-			out.push({ icon: "📈", text: `达标 ${opts.pct}%，再加把劲就能完成。` });
+			out.push({ icon: "trending-up", text: `达标 ${opts.pct}%，再加把劲就能完成。` });
 		} else if (opts.pct < 30 && opts.isCurMonth) {
 			out.push({
-				icon: "🗓️",
+				icon: "calendar-days",
 				text: `按月目标还差 ${fmtCount(opts.goal - opts.net)} 字，分散到每天更轻松。`,
 			});
 		}
@@ -2171,10 +2201,10 @@ export function buildMonthlySuggestions(opts: {
 		const fp = opts.filePct ?? 0;
 		const added = opts.filesAdded ?? 0;
 		if (fp >= 100) {
-			out.push({ icon: "📚", text: "月度新增文件数目标已达成，多产的一月！" });
+			out.push({ icon: "book-open", text: "月度新增文件数目标已达成，多产的一月！" });
 		} else if (opts.isCurMonth) {
 			out.push({
-				icon: "📄",
+				icon: "file-text",
 				text: `新增文件还差 ${opts.goalFile - added} 篇，多开几个新主题试试。`,
 			});
 		}

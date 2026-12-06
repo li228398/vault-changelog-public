@@ -4,6 +4,7 @@ import type { ChangeSource, ChangeStatus, FileChange } from "../models";
 import { countWords } from "../backends/diff";
 import { resolveExportDir, writeExportBinary, resolveExportLogPath, DEFAULT_EXPORT_DIR } from "./export";
 import { swallow } from '../core/swallow'
+import { ModalShell } from "./modal-shell";
 
 /** 导出记录中每个文件的末态快照（用于精确判重：内容变了就不算重复） */
 export interface ExportRecordFile {
@@ -596,7 +597,7 @@ async function pruneExportZips(
 }
 
 /** 命令用导出对话框：收集 from/to/范围 后执行导出，并展示最近导出记录。 */
-export class ExportZipDialog extends Modal {
+export class ExportZipDialog extends ModalShell {
 	constructor(
 		app: App,
 		private src: ChangeSource,
@@ -609,9 +610,8 @@ export class ExportZipDialog extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.empty();
-		contentEl.createEl("h3", { text: "导出变动文档（ZIP）" });
+		// P1（2026-12-05）：收进统一外壳——标题进栏、按钮进底栏、表单与历史留在主体
+		const contentEl = this.buildShell("导出变动文档（ZIP）", "file-archive", { size: "sm" });
 
 		const from = todayISO().slice(0, 8) + "01";
 		const to = todayISO();
@@ -648,7 +648,10 @@ export class ExportZipDialog extends Modal {
 		flatCb.checked = false;
 		flatLabel.appendText("平铺（不含文件夹结构）");
 
-		const exportBtn = contentEl.createEl("button", { text: "导出 ZIP" });
+		// 主按钮进底栏：外壳里"动作在底、内容在上"是统一语序
+		const cancelBtn = this.footEl.createEl("button", { text: "取消" });
+		cancelBtn.addEventListener("click", () => this.close());
+		const exportBtn = this.footEl.createEl("button", { text: "导出 ZIP", cls: "mod-cta" });
 		exportBtn.addClass("vc-export-go");
 		exportBtn.title = exportHint;
 		exportBtn.addEventListener("click", async () => {
@@ -720,7 +723,7 @@ export class ExportZipDialog extends Modal {
 }
 
 /** 导出预览确认模态框：导出前展示将要导出的文件列表，用户确认后继续。 */
-export class ExportZipPreviewModal extends Modal {
+export class ExportZipPreviewModal extends ModalShell {
 	private resolve!: (value: boolean) => void;
 	constructor(
 		app: App,
@@ -732,29 +735,31 @@ export class ExportZipPreviewModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.empty();
-		contentEl.addClass("vc-export-preview-modal");
+		// P4：收进外壳。原来自带 h3 + 自建页脚，与全站 54 个模态两套结构；
+		// 文件清单在 lg（780）下"状态 / 文件名 / 版本时间"三槽才不挤。
+		const body = this.buildShell("导出预览", "file-archive", { size: "lg" });
+		body.addClass("vc-export-preview-modal");
 
-		const header = contentEl.createDiv({ cls: "vc-epm-header" });
-		header.createEl("h3", { text: `导出预览 ${this.from} → ${this.to}` });
-		header.createSpan({ cls: "vc-epm-count", text: `共 ${this.files.length} 个文件（.md）` });
+		const meta = body.createDiv({ cls: "vc-epm-meta" });
+		meta.createSpan({ cls: "vc-epm-range", text: `${this.from} → ${this.to}` });
+		meta.createSpan({ cls: "vc-epm-count", text: `共 ${this.files.length} 个文件（.md）` });
 
 		if (this.files.length === 0) {
-			contentEl.createDiv({ cls: "vc-epm-empty", text: "暂无符合条件的文件" });
-			this.resolve(false);
+			body.createDiv({ cls: "vc-epm-empty", text: "这个区间没有符合条件的文件；换个日期或放开状态筛选再试。" });
+			const closeBtn = this.footEl.createEl("button", { text: "关闭" });
+			closeBtn.addEventListener("click", () => this.close());
 			return;
 		}
 
-		const list = contentEl.createDiv({ cls: "vc-epm-list" });
-		// 列标题：文件名 / 状态 / 插件保留的最新版本时间
+		const list = body.createDiv({ cls: "vc-epm-list" });
+		// 列标题：状态 / 文件名 / 插件保留的最新版本时间
 		const head = list.createDiv({ cls: "vc-epm-row vc-epm-head" });
 		head.createSpan({ cls: "vc-epm-badge", text: "状态" });
 		head.createSpan({ cls: "vc-epm-path", text: "文件名" });
 		head.createSpan({ cls: "vc-epm-date", text: "插件最新版本" });
 		for (const f of this.files) {
 			const row = list.createDiv({ cls: "vc-epm-row" });
-			const badge = row.createSpan({
+			row.createSpan({
 				cls: `vc-epm-badge vc-epm-${f.status}`,
 				text: f.status === "added" ? "新增" : "修改",
 			});
@@ -768,9 +773,8 @@ export class ExportZipPreviewModal extends Modal {
 			row.createSpan({ cls: "vc-epm-date", text: vt.slice(0, 16), title: `插件保留的最新版本时间：${vt}` });
 		}
 
-		const footer = contentEl.createDiv({ cls: "vc-epm-footer" });
-		const cancelBtn = footer.createEl("button", { text: "取消" });
-		const confirmBtn = footer.createEl("button", { cls: "mod-cta", text: `确认导出 (${this.files.length})` });
+		const cancelBtn = this.footEl.createEl("button", { text: "取消" });
+		const confirmBtn = this.footEl.createEl("button", { cls: "mod-cta", text: `确认导出 (${this.files.length})` });
 
 		cancelBtn.addEventListener("click", () => {
 			this.resolve(false);
@@ -804,7 +808,7 @@ export class ExportZipPreviewModal extends Modal {
 }
 
 /** 导出结果模态框：显示 ZIP 中包含的文件清单。 */
-export class ExportResultModal extends Modal {
+export class ExportResultModal extends ModalShell {
 	constructor(
 		app: App,
 		private title: string,
@@ -814,36 +818,41 @@ export class ExportResultModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.empty();
-		contentEl.addClass("vc-export-result-modal");
+		// P4：收进外壳，复制按钮从"页脚第一个"改到外壳底栏最左（不抢主视线，但仍一键可达）。
+		const body = this.buildShell(this.title, "check-circle", { size: "lg" });
+		body.addClass("vc-export-result-modal");
 
-		const header = contentEl.createDiv({ cls: "vc-erm-header" });
-		header.createEl("h3", { text: this.title });
-		header.createSpan({ cls: "vc-erm-count", text: `共 ${this.files.length} 个文件` });
+		const totalWords = this.files.reduce((n, f) => n + f.words, 0);
+		const meta = body.createDiv({ cls: "vc-erm-meta" });
+		meta.createSpan({ cls: "vc-erm-count", text: `共 ${this.files.length} 个文件` });
+		if (this.files.length > 0) {
+			meta.createSpan({ cls: "vc-erm-words-sum", text: `合计 ${totalWords.toLocaleString()} 字` });
+		}
 
 		if (this.files.length === 0) {
-			contentEl.createDiv({ cls: "vc-erm-empty", text: "（无导出文件）" });
+			body.createDiv({ cls: "vc-erm-empty", text: "（无导出文件）" });
 			return;
 		}
 
-		const list = contentEl.createDiv({ cls: "vc-erm-list" });
+		const list = body.createDiv({ cls: "vc-erm-list" });
 		for (const f of this.files) {
 			const row = list.createDiv({ cls: "vc-erm-row" });
+			// 槽位固定：路径（可省略号） / 归档内路径 / 字数（右对齐，等宽数字）
 			row.createSpan({ cls: "vc-erm-path", text: f.path, title: f.path });
 			if (f.zipPath !== f.path) {
-				row.createSpan({ cls: "vc-erm-zip", text: `→ ${f.zipPath}` });
+				row.createSpan({ cls: "vc-erm-zip", text: `→ ${f.zipPath}`, title: f.zipPath });
 			}
 			row.createSpan({ cls: "vc-erm-words", text: `${f.words.toLocaleString()} 字` });
 		}
 
-		const footer = contentEl.createDiv({ cls: "vc-erm-footer" });
-		const copyBtn = footer.createEl("button", { text: "复制清单到剪贴板" });
+		const copyBtn = this.footEl.createEl("button", { text: "复制清单" });
 		copyBtn.addEventListener("click", () => {
 			const lines = this.files.map((f) => `${f.path} (${f.words} 字)`).join("\n");
 			navigator.clipboard.writeText(lines);
 			new Notice("已复制导出清单");
 		});
+		const closeBtn = this.footEl.createEl("button", { cls: "mod-cta", text: "完成" });
+		closeBtn.addEventListener("click", () => this.close());
 	}
 
 	onClose(): void {

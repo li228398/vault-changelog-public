@@ -21,7 +21,7 @@ export class CrossFileDupDeleteModal extends ModalShell {
 	}
 
 	onOpen(): void {
-		const contentEl = this.buildShell("跨文件重复删除（预览）", "trash");
+		const contentEl = this.buildShell("跨文件重复删除（预览）", "trash", { danger: true, size: "lg" });
 		contentEl.createEl("div", {
 			cls: "vc-modal-hint",
 			text: "以下结果内容相同。自动删除本期暂缓：先确认这份预览是否符合预期，执行将在更稳的迭代落地（届时默认保留第一份、其余移入回收站、可一键撤销）。",

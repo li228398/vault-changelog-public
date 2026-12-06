@@ -1,3 +1,4 @@
+import { setEmojiIcon } from "../ui/emoji-icon-map";
 // 六·〇 右侧边栏视图：统计卡片 + 月度热力图 + 按日变更日志（紧凑常驻面板）。
 // 订阅中央 store；月份/刷新/过滤变化即重算。文件项 → 打开文件或历史 Modal。
 
@@ -21,6 +22,7 @@ import { loadMonth, monthLabel, shiftMonth } from "../ui/loader";
 import { computeHotDocs } from "../ui/smart";
 import { dateKey } from "../utils/date";
 import { buildEmptyState } from "../ui/empty-state";
+import { iconBtn, ICON_EXPAND_ALL, ICON_COLLAPSE_ALL } from "../ui/icon-button";
 import { buildHeaderCard } from "../ui/header-card";
 import { isHeadCollapsed, setHeadCollapsed } from "../ui/head-collapse";
 import { errorBanner } from "../ui/dom";
@@ -139,6 +141,9 @@ export class ChangelogPanelView extends ItemView {
 		const curMonth = todayStr.slice(0, 7);
 		const weekStartStr = weekStartOf(todayStr);
 
+		// 261201：点日期条展开/折叠会整块重建 DOM；把滚动位置带过去，否则视图回到顶部。
+		const prevScroll = this.contentEl.scrollTop;
+		const prevRootScroll = this.contentEl.querySelector<HTMLElement>(".vc-panel")?.scrollTop ?? 0;
 		this.contentEl.empty();
 		const root = this.contentEl.createDiv({ cls: "vc-panel" });
 
@@ -164,14 +169,15 @@ export class ChangelogPanelView extends ItemView {
 			new Set(data.changes.map((c) => c.timestamp.slice(0, 10))),
 		);
 		const toolbar = root.createDiv({ cls: "vc-panel-toolbar" });
-		// 展开/折叠合并为单个切换按钮：全部已展开时显示"折叠全部"，否则显示"展开全部"
-		const allExpanded = this.expandedDays.size === allDays.length;
-		const toggleAll = toolbar.createEl("button", {
-			cls: "vc-tool-btn",
-			text: allExpanded ? "折叠全部" : "展开全部",
+		// 2026-12-02 任务③：原来是一颗在「展开全部 / 折叠全部」之间反复改文案的切换钮 ——
+		// 文案一变宽度就跳（侧栏里很晃），而且一次只能做一半的事。拆成两颗纯图标：
+		// 展开（双箭头向外）/ 折叠（双箭头向内），各自永远做同一件事，肌肉记忆才成立。
+		iconBtn(toolbar, ICON_EXPAND_ALL, "全部展开 · 日期分组", "vc-tool-iconbtn vc-expand-all", () => {
+			this.expandedDays = new Set(allDays);
+			this.render();
 		});
-		toggleAll.addEventListener("click", () => {
-			this.expandedDays = allExpanded ? new Set() : new Set(allDays);
+		iconBtn(toolbar, ICON_COLLAPSE_ALL, "全部收起 · 日期分组", "vc-tool-iconbtn vc-collapse-all", () => {
+			this.expandedDays = new Set();
 			this.render();
 		});
 
@@ -313,7 +319,7 @@ export class ChangelogPanelView extends ItemView {
 		// 用 append 顺序天然正确；prepend 会把今日小结顶到 chips 上面。
 		oBody.appendChild(
 			buildCard({
-				icon: "📌",
+				icon: "pin",
 				title: "今日小结",
 				content: this.buildTodaySummary({
 					todayChanges,
@@ -331,7 +337,7 @@ export class ChangelogPanelView extends ItemView {
 
 		oBody.appendChild(
 			buildCard({
-				icon: "📊",
+				icon: "bar-chart-3",
 				title: "统计概览",
 				content: buildStats({
 					entries: data.entries,
@@ -361,7 +367,7 @@ export class ChangelogPanelView extends ItemView {
 		const wdRow = oBody.createDiv({ cls: "vc-wd-row vc-wd-stack" });
 		wdRow.appendChild(
 			buildCard({
-				icon: "📅",
+				icon: "calendar",
 				title: "本月字数",
 				content: buildWordDelta(wd.month.plus, wd.month.minus),
 				active: isMonthActive,
@@ -374,7 +380,7 @@ export class ChangelogPanelView extends ItemView {
 		);
 		wdRow.appendChild(
 			buildCard({
-				icon: "🗓️",
+				icon: "calendar-days",
 				title: "本周字数",
 				content: buildWordDelta(wd.week.plus, wd.week.minus),
 				active: isWeekActive,
@@ -387,7 +393,7 @@ export class ChangelogPanelView extends ItemView {
 		);
 		wdRow.appendChild(
 			buildCard({
-				icon: "✏️",
+				icon: "pencil",
 				title: "今日字数",
 				content: buildWordDelta(wd.day.plus, wd.day.minus),
 				active: isDayActive,
@@ -436,7 +442,7 @@ export class ChangelogPanelView extends ItemView {
 
 		root.appendChild(
 			buildCard({
-				icon: "🔥",
+				icon: "flame",
 				title: "活跃热力图",
 				actions: [heatPrev, heatLabel, heatNext],
 				content: buildHeatmap(
@@ -472,7 +478,7 @@ export class ChangelogPanelView extends ItemView {
 		const hotPaths = new Set(computeHotDocs(curMonthChanges, todayStr).map((h) => h.path));
 		root.appendChild(
 			buildCard({
-				icon: "📝",
+				icon: "file-pen",
 				title: "按日变更",
 				cls: "vc-card-noclip", // 不裁剪，使日期标题可吸附到面板顶部
 				content: buildDailyLog(
@@ -490,6 +496,9 @@ export class ChangelogPanelView extends ItemView {
 				),
 			}),
 		);
+		// 新 DOM 已建完，恢复滚动位置（内容高度此时才稳定）
+		if (prevRootScroll > 0) root.scrollTop = prevRootScroll;
+		if (prevScroll > 0) this.contentEl.scrollTop = prevScroll;
 	}
 
 	/**
@@ -647,17 +656,27 @@ export class ChangelogPanelView extends ItemView {
 		el.createDiv({ cls: "vc-today-subhead", text: "状态提醒" });
 		const remind = el.createDiv({ cls: "vc-today-remind" });
 		if (opts.streakCurrent > 0) {
-			remind.createSpan({ cls: "vc-today-chip", text: `🔥 连续 ${opts.streakCurrent} 天` });
+			const c = remind.createSpan({ cls: "vc-today-chip" });
+			setIcon(c.createSpan({ cls: "vc-today-chip-ico vc-ico--warm" }), "flame");
+			c.createSpan({ text: `连续 ${opts.streakCurrent} 天` });
 		} else if (opts.streakBest > 0) {
-			remind.createSpan({ cls: "vc-today-chip", text: "🌱 今天动笔重建连续记录" });
+			const c = remind.createSpan({ cls: "vc-today-chip" });
+			setIcon(c.createSpan({ cls: "vc-today-chip-ico vc-ico--grow" }), "sprout");
+			c.createSpan({ text: "今天动笔重建连续记录" });
 		} else {
-			remind.createSpan({ cls: "vc-today-chip", text: "🌱 开启你的第一篇" });
+			const c = remind.createSpan({ cls: "vc-today-chip" });
+			setIcon(c.createSpan({ cls: "vc-today-chip-ico vc-ico--grow" }), "sprout");
+			c.createSpan({ text: "开启你的第一篇" });
 		}
 		if (opts.workingCount > 0) {
-			remind.createSpan({ cls: "vc-today-chip vc-today-warn", text: `📦 ${opts.workingCount} 个待提交` });
+			const c = remind.createSpan({ cls: "vc-today-chip vc-today-warn" });
+			setIcon(c.createSpan({ cls: "vc-today-chip-ico vc-ico--warm" }), "package");
+			c.createSpan({ text: `${opts.workingCount} 个待提交` });
 		}
 		if (opts.sinceCount > 0) {
-			remind.createSpan({ cls: "vc-today-chip", text: `🆕 自打开 ${opts.sinceCount} 条新变动` });
+			const c = remind.createSpan({ cls: "vc-today-chip" });
+			setIcon(c.createSpan({ cls: "vc-today-chip-ico vc-ico--grow" }), "sparkles");
+			c.createSpan({ text: `自打开 ${opts.sinceCount} 条新变动` });
 		}
 		if (opts.gap >= 2 && opts.todayChanges.length === 0) {
 			remind.createSpan({ cls: "vc-today-chip vc-today-warn", text: `⏳ 已 ${opts.gap} 天没动笔` });
@@ -672,7 +691,7 @@ export class ChangelogPanelView extends ItemView {
 			monthAddedFiles: opts.monthAddedFiles,
 		})) {
 			const it = sugList.createDiv({ cls: "vc-today-sug-item" });
-			it.createSpan({ cls: "vc-today-sug-ico", text: s.icon });
+			it.createSpan({ cls: "vc-today-sug-ico" }); setEmojiIcon(it.lastElementChild as HTMLElement, s.icon);
 			it.createSpan({ cls: "vc-today-sug-txt", text: s.text });
 		}
 		return el;
@@ -693,21 +712,21 @@ export class ChangelogPanelView extends ItemView {
 		const net = sumNet(opts.todayChanges);
 
 		if (!hasToday) {
-			out.push({ icon: "🌱", text: "今天还没动笔，先写 100 字热热身" });
+			out.push({ icon: "sprout", text: "今天还没动笔，先写 100 字热热身" });
 			if (opts.gap >= 2) {
-				out.push({ icon: "⏳", text: `已 ${opts.gap} 天没动笔，今天开个头重建节奏` });
+				out.push({ icon: "hourglass", text: `已 ${opts.gap} 天没动笔，今天开个头重建节奏` });
 			}
 		} else {
 			out.push({
-				icon: "✅",
+				icon: "check-circle",
 				text: `今天已 ${net >= 0 ? "+" : ""}${fmtCount(net)} 字，保持手感`,
 			});
 			if (opts.streakCurrent >= 3) {
-				out.push({ icon: "🔥", text: `已连续 ${opts.streakCurrent} 天，今天别断` });
+				out.push({ icon: "flame", text: `已连续 ${opts.streakCurrent} 天，今天别断` });
 			}
 		}
 		if (opts.workingCount > 0) {
-			out.push({ icon: "📦", text: `有 ${opts.workingCount} 个文件待提交，记得 commit` });
+			out.push({ icon: "package", text: `有 ${opts.workingCount} 个文件待提交，记得 commit` });
 		}
 		if (opts.goal > 0 && hasToday) {
 			const remain = Math.max(opts.goal - net, 0);
@@ -719,22 +738,22 @@ export class ChangelogPanelView extends ItemView {
 					1;
 				const perDay = daysLeft > 0 ? Math.ceil(remain / daysLeft) : remain;
 				out.push({
-					icon: "🎯",
+					icon: "target",
 					text: `月目标还差 ${fmtCount(remain)} 字，建议每天 ${fmtCount(perDay)} 字`,
 				});
 			} else {
-				out.push({ icon: "🏆", text: "月度字数目标已达成，了不起！" });
+				out.push({ icon: "trophy", text: "月度字数目标已达成，了不起！" });
 			}
 		}
 		if (opts.goalFile > 0) {
 			const remain = opts.goalFile - opts.monthAddedFiles;
 			if (remain > 0) {
 				out.push({
-					icon: "📄",
+					icon: "file-text",
 					text: `月度新增文件还差 ${remain} 篇，多开几个新主题试试`,
 				});
 			} else {
-				out.push({ icon: "📚", text: "月度新增文件目标已达成，多产的一月！" });
+				out.push({ icon: "book-open", text: "月度新增文件目标已达成，多产的一月！" });
 			}
 		}
 		return out.slice(0, 3);

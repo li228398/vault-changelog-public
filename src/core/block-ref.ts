@@ -236,6 +236,68 @@ export function replaceBlockBody(content: string, anchor: string, newBody: strin
 }
 
 /**
+ * 取某高亮块 callout 的正文（不含 `[!highlight]` 头 / 标签行 / 锚点行）。
+ * callout 结构见 parseHighlightBlocks 注释；只认 `> ` 开头的连续行。
+ * 锚点找不到 / callout 头不匹配 → 返回 null（不猜）。
+ */
+export function readHighlightBody(content: string, anchor: string): string | null {
+	const lines = content.split("\n");
+	for (let i = 0; i < lines.length; i++) {
+		if (!CALLOUT_HEAD_RE.test(lines[i])) continue;
+		const body: string[] = [];
+		for (let j = i + 1; j < lines.length; j++) {
+			const ln = lines[j];
+			if (!ln.startsWith(">")) break;
+			const inner = ln.replace(/^>\s?/, "");
+			if (ANCHOR_LINE_RE.test(inner)) {
+				if (inner.slice(1).trim() === anchor) return body.join("\n").trim();
+				break;
+			}
+			if (PURE_TAG_LINE_RE.test(inner)) continue;
+			body.push(inner);
+		}
+	}
+	return null;
+}
+
+/**
+ * 把某高亮块 callout 的正文整体替换为 newBody，保留头 / 标签行 / 锚点行原样。
+ * 安全契约（宁可不改，不可改错）：
+ *   · 必须先找到 CALLOUT_HEAD_RE 开头、锚点行 `> ^anchor` 结尾的完整 callout；
+ *   · 遇到嵌套 callout（`> [!`）即放弃；正文行统一加回 `> ` 前缀，不破坏渲染。
+ */
+export function replaceHighlightBody(content: string, anchor: string, newBody: string): string | null {
+	const lines = content.split("\n");
+	for (let i = 0; i < lines.length; i++) {
+		if (!CALLOUT_HEAD_RE.test(lines[i])) continue;
+		let anchorIdx = -1;
+		for (let j = i + 1; j < lines.length; j++) {
+			const ln = lines[j];
+			if (!ln.startsWith(">")) break;
+			const inner = ln.replace(/^>\s?/, "");
+			if (ANCHOR_LINE_RE.test(inner)) {
+				if (inner.slice(1).trim() === anchor) anchorIdx = j;
+				break;
+			}
+			if (/^>\s*\[!/.test(ln)) return null; // 嵌套 callout：结构超预期，放弃
+		}
+		if (anchorIdx < 0) continue;
+		// 标签行原样保留，其余视为正文（将被替换）
+		const tail: string[] = [];
+		for (let j = i + 1; j < anchorIdx; j++) {
+			const inner = lines[j].replace(/^>\s?/, "");
+			if (PURE_TAG_LINE_RE.test(inner)) tail.push(lines[j]);
+		}
+		// 每行去掉首尾空白再加 `> `：否则用户粘贴带缩进的文本会变成 `>   文字`，
+		// callout 渲染多一层缩进（单测「多行正文 + 尾随空白被压平」锁死）
+		const body = newBody.replace(/\r\n?/g, "\n").replace(/\s+$/, "");
+		const bodyLines = body.length ? body.split("\n").map((l) => `> ${l.trim()}`) : [];
+		return [...lines.slice(0, i + 1), ...bodyLines, ...tail, ...lines.slice(anchorIdx)].join("\n");
+	}
+	return null;
+}
+
+/**
  * 锚点索引：anchor → BlockRefInfo。
  *
  * 用 anchor 单键而非 `路径#锚点`，因为高亮块 id 形如 `hl-<unix秒>-<base36>`，

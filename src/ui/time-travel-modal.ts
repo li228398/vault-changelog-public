@@ -91,6 +91,13 @@ export class TimeTravelModal extends ModalShell {
 		this.progressEl.style.display = "none";
 
 		// 底部操作：导出 / 还原
+		// P5b：加一个「关闭」放在最左 —— 右侧三个都是"动作"，尤其还原是高危，
+		// 用户想撤出时视线不必扫过高危按钮。
+		const closeBtn = document.createElement("button");
+		closeBtn.className = "vc-tool-btn";
+		closeBtn.textContent = "关闭";
+		closeBtn.addEventListener("click", () => this.close());
+		this.footEl.appendChild(closeBtn);
 		const exportBtn = document.createElement("button");
 		exportBtn.className = "vc-tool-btn";
 		exportBtn.textContent = "导出时间胶囊";
@@ -480,6 +487,9 @@ class RestoreImpactModal extends ModalShell {
 		const contentEl = this.buildShell(
 			`还原到 ${this.dateKey} 的影响预览`,
 			"alert-triangle",
+			// P5b：这是"还原整库"的前一步，按破坏性档表态（左 3px 竖线 + 图标转红），
+			// 与普通只读预览区分开
+			{ danger: true },
 		);
 		this.modalEl.addClass("vc-modal-wide");
 		contentEl.addClass("vc-time-travel");

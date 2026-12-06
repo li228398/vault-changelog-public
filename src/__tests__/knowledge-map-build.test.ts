@@ -430,3 +430,27 @@ describe("知识地图 · 矩形树图 buildKmTreemap", () => {
 		expect(buildKmTreemap(buildDomainCards([]).cards)).toEqual([]);
 	});
 });
+
+describe("2026-11-27 领域直属文件 + 列表呼吸感", () => {
+	const fs = require("fs");
+	const path = require("path");
+	const viewSrc = fs.readFileSync(
+		path.resolve(__dirname, "../views/knowledge-map-view.ts"), "utf8",
+	).replace(/\r\n/g, "\n");
+	const css = fs.readFileSync(
+		path.resolve(__dirname, "../styles.css"), "utf8",
+	).replace(/\r\n/g, "\n");
+
+	it("领域卡在无二级关键词时仍渲染直属文件（不再只给空态）", () => {
+		expect(viewSrc).toContain("领域直属 · ${fmtCount(direct.length)} 篇");
+		expect(viewSrc).toMatch(/!!keywordOf\(t, roots\)/);
+		// renderKmFileList 会 empty 容器，必须用独立子容器
+		expect(viewSrc).toContain("vc-km-direct-list");
+	});
+
+	it("文件列表 8px 间距 + 标题正文色 + 元信息 4px 下移", () => {
+		expect(css).toMatch(/\.vc-km-file-list \{[^}]*gap: var\(--vc-space-8\)/);
+		expect(css).toMatch(/\.vc-km-file \{[^}]*color: var\(--text-normal\)/);
+		expect(css).toMatch(/\.vc-km-file-meta \{[^}]*margin-top: var\(--vc-space-4\)/);
+	});
+});

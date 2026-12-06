@@ -108,6 +108,28 @@ export class ChangelogLogModal extends ModalShell {
 		// 日志内容区
 		const logBody = contentEl.createDiv({ cls: "vc-log-body" });
 
+		/**
+		 * D-3：把日期范围一次性拉到「全部时间」（最早一条 ~ 最新一条）。
+		 * 两个空态都用它：没填范围、或范围内没记录时，用户不必自己去翻日期。
+		 */
+		const fillFullRange = (): boolean => {
+			const all = this.extractDates();
+			if (!all.length) return false;
+			fromInput.value = all[0];
+			toInput.value = all[all.length - 1];
+			applyBtn.click();
+			return true;
+		};
+		const fullRangeAction = () =>
+			this.extractDates().length > 0
+				? {
+						label: "用全部时间范围",
+						onClick: () => {
+							fillFullRange();
+						},
+					}
+				: undefined;
+
 		/** 根据日期范围生成并渲染日志文本 */
 		const buildLog = () => {
 			const from = fromInput.value;
@@ -115,7 +137,7 @@ export class ChangelogLogModal extends ModalShell {
 			if (!from || !to) {
 				logBody.empty();
 
-				logBody.appendChild(buildEmptyState({ icon: "calendar", text: "请选择日期范围" }));
+				logBody.appendChild(buildEmptyState({ icon: "calendar", text: "请选择日期范围", sub: "在上方填好起止日期，才能生成这段时间的变更日志。", action: fullRangeAction() }));
 				return "";
 			}
 
@@ -128,7 +150,7 @@ export class ChangelogLogModal extends ModalShell {
 			if (filtered.length === 0) {
 				logBody.empty();
 
-				logBody.appendChild(buildEmptyState({ icon: "clock", text: "该日期范围内无变动记录" }));
+				logBody.appendChild(buildEmptyState({ icon: "clock", text: "该日期范围内无变动记录", sub: "这段时间内没有捕获到笔记变动；换个日期范围再试。", action: fullRangeAction() }));
 				return "";
 			}
 

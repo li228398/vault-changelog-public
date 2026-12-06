@@ -4,6 +4,7 @@
 // 导出目录下的 JSON 备份，随时可对照还原。
 import { App, Modal, Notice, TFile, normalizePath } from "obsidian";
 import type VaultChangelog from "../main";
+import { ModalShell } from "./modal-shell";
 import {
 	repairFrontmatterText,
 	scanFrontmatterIssues,
@@ -20,7 +21,7 @@ const FMTS: Array<[FmDateFormat, string]> = [
 /** 预览列表最多渲染多少条（修复本身不限量）。 */
 const PREVIEW_MAX = 200;
 
-export class FrontmatterRepairModal extends Modal {
+export class FrontmatterRepairModal extends ModalShell {
 	private plugin: VaultChangelog;
 	private fmt: FmDateFormat = "datetime";
 	private items: FmScanItem[] = [];
@@ -36,9 +37,9 @@ export class FrontmatterRepairModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
+		// P3（2026-12-05）：裸 Modal 收进外壳；修复按钮仍留在底栏，附带备份说明
+		const contentEl = this.buildShell("Frontmatter 体检与修复", "file-warning", { size: "lg" });
 		contentEl.addClass("vc-fmfix");
-		contentEl.createEl("h3", { text: "Frontmatter 体检与修复" });
 		contentEl.createEl("p", {
 			cls: "vc-fmfix-desc",
 			text:
@@ -67,7 +68,9 @@ export class FrontmatterRepairModal extends Modal {
 		this.statusEl = contentEl.createDiv({ cls: "vc-fmfix-status" });
 		this.listEl = contentEl.createDiv({ cls: "vc-fmfix-list" });
 
-		const foot = contentEl.createDiv({ cls: "vc-fmfix-foot" });
+		const foot = this.footEl;
+		foot.addClass("vc-fmfix-foot");
+		foot.createEl("button", { text: "取消" }).addEventListener("click", () => this.close());
 		this.runBtn = foot.createEl("button", { text: "备份并修复", cls: "mod-warning" });
 		this.runBtn.disabled = true;
 		this.runBtn.addEventListener("click", () => void this.runFix());

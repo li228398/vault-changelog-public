@@ -77,6 +77,7 @@ const PURE_ICONS = [
 const ALLOW = [
 	{ why: "搜索框内的放大镜是装饰，焦点在旁边的输入框上", varName: "searchIcon" },
 	{ why: "「复制日志」按钮有文字标签，不是纯图标", varName: "copyBtn" },
+	{ why: "大纲空态「收这天创建的」是带文字标签的按钮，plus 只是装饰", varName: "capIco" },
 ];
 
 function tsFiles(dir: string, acc: string[] = []): string[] {

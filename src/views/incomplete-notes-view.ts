@@ -21,6 +21,7 @@ import {
 import { setPinnedGroup } from "../core/note-group";
 import { isEmptyNote, isDeprecatedFrontmatter } from "../core/note-cleanup";
 import { buildHeaderCard } from "../ui/header-card";
+import { expandCollapseButtons } from "../ui/expand-collapse";
 import { longPress } from "../ui/long-press";
 import type VaultChangelog from "../main";
 import { getNoteTags, getNoteWordCount } from "../reading-status";
@@ -31,6 +32,7 @@ import { FolderInputSuggest } from "../ui/folder-suggest";
 import { GroupPickModal, NoteGroupManagerModal, groupRuleText } from "../ui/note-group-modal";
 import { TagInputSuggest } from "../ui/tag-suggest";
 import { openMoreMenu } from "../ui/more-menu";
+import { ModalShell } from "../ui/modal-shell";
 
 export const INCOMPLETE_VIEW_TYPE = "vault-changelog-incomplete-notes";
 
@@ -391,6 +393,27 @@ export class IncompleteNotesView extends ItemView {
 		}
 	}
 
+	/**
+	 * 全局展开：清掉所有「记折叠」的组，并把两个默认折叠的专题分区（待废弃 / 空文件）标记为展开。
+	 * 只改视图内的临时集合、不落盘 —— 下次打开仍按默认折叠，避免一次「全部展开」把侧栏长期撑长。
+	 */
+	private expandAllGroups(): void {
+		this.collapsedGroups.clear();
+		for (const g of this.plugin.settings.incompleteGroups ?? []) this.expandedSections.add(g.id);
+		this.expandedSections.add(SECTION_DEPRECATED);
+		this.expandedSections.add(SECTION_EMPTY_FILES);
+		this.renderDom();
+	}
+
+	/** 全局折叠：普通组 + 未分类全部收起；专题分区回到默认折叠（清掉展开记录）。 */
+	private collapseAllGroups(): void {
+		this.collapsedGroups.clear();
+		for (const g of this.plugin.settings.incompleteGroups ?? []) this.collapsedGroups.add(g.id);
+		this.collapsedGroups.add(UNGROUPED_ID);
+		this.expandedSections.clear();
+		this.renderDom();
+	}
+
 	private renderDom(): void {
 		const cfg = this.plugin.settings.incompleteNotes ?? DEFAULT_SETTINGS.incompleteNotes;
 		const target = cfg.targetWords;
@@ -427,6 +450,20 @@ export class IncompleteNotesView extends ItemView {
 					primary: true,
 					onClick: () => this.openMostNeeded(),
 				},
+				// 2026-12-03：两颗固定语义（向外=展开 / 向内=折叠），收起头部卡后仍可见；
+				// 平铺视图没有分组，故不渲染。
+				...(isGroup
+					? expandCollapseButtons({
+							canExpand: this.collapsedGroups.size > 0,
+							canCollapse:
+								this.collapsedGroups.size < (this.plugin.settings.incompleteGroups ?? []).length + 1,
+							expandTitle: "展开全部分组",
+							collapseTitle: "折叠全部分组",
+							onExpand: () => this.expandAllGroups(),
+							onCollapse: () => this.collapseAllGroups(),
+							datasetKey: "inc-expand-collapse",
+						})
+					: []),
 			],
 			more: [
 				{
@@ -440,7 +477,7 @@ export class IncompleteNotesView extends ItemView {
 					},
 				},
 				{
-					label: "＋ 新建分组",
+					label: "新建分组",
 					icon: "folder-plus",
 					group: "group",
 					onClick: () => {
@@ -745,7 +782,9 @@ export class IncompleteNotesView extends ItemView {
 			banner.createSpan({
 				text: "还没有分组。新建分组可按你的维度（标签 / 文件夹 / 关键词）归类这些笔记。",
 			});
-			const addBtn = banner.createEl("button", { text: "＋ 新建分组", cls: "vc-inc-newgroup" });
+			const addBtn = banner.createEl("button", { cls: "vc-inc-newgroup" });
+			setIcon(addBtn.createSpan({ cls: "vc-inc-newgroup-ico" }), "folder-plus");
+			addBtn.createSpan({ text: "新建分组" });
 			addBtn.addEventListener("click", () => this.openGroupManager());
 			// 未分类桶：先把所有笔记摆出来，避免分组视图片刻空白
 			this.renderGroupSection(
@@ -1219,7 +1258,7 @@ export class IncompleteNotesView extends ItemView {
 
 // ── 忽略文件夹 / 标签 选择弹窗（Obsidian 原生自动补全）──
 
-class ExcludePickerModal extends Modal {
+class ExcludePickerModal extends ModalShell {
 	private chosenFolders = new Set<string>();
 	private chosenTags = new Set<string>();
 	private fChips!: HTMLElement;
@@ -1236,85 +1275,35 @@ class ExcludePickerModal extends Modal {
 	}
 
 	async onOpen(): Promise<void> {
-		const { contentEl } = this;
-		contentEl.empty();
-		vis(contentEl, { padding: "0" });
-		const root = contentEl.createDiv();
-		lay(root, { display: "flex", flexDirection: "column", maxHeight: "72vh" });
-
-		const head = root.createDiv();
-		lay(head, { display: "flex", alignItems: "center", gap: "8px", padding: "12px 14px" });
-		vis(head, { borderBottom: "1px solid var(--background-modifier-border)" });
-		const h = head.createEl("h3");
-		h.textContent = "选择要忽略的文件夹 / 标签";
-		vis(h, { margin: "0", fontSize: "15px", fontWeight: "600", color: "var(--text-normal)" });
-
-		const body = root.createDiv();
-		lay(body, { flex: "1", overflowY: "auto", minHeight: "0", padding: "10px 14px" });
+		// P9（2026-12-05）：收进外壳。原来手搭 head / body / foot 三层 + 21 处内联样式，
+		// 标题与两个出口都在自己手里；现在只留正文（两段补全输入 + 已选 chips），出口归底栏。
+		const body = this.buildShell("选择要忽略的文件夹 / 标签", "filter", { size: "md" });
 
 		// 文件夹
-		const fSection = body.createDiv();
-		const fTitle = fSection.createEl("div");
-		fTitle.textContent = "文件夹（其下所有笔记不计入达标考核）";
-		vis(fTitle, { fontSize: "12px", fontWeight: "600", color: "var(--text-muted)", marginBottom: "4px" });
-		const fHint = fSection.createEl("div");
-		fHint.textContent = "开始输入时，Obsidian 会自动列出匹配文件夹，选中即可忽略。";
-		vis(fHint, { fontSize: "11px", color: "var(--text-faint)", marginBottom: "6px" });
-		const fInput = fSection.createEl("input", { type: "text", placeholder: "输入文件夹名…" });
-		vis(fInput, {
-			fontSize: "13px", color: "var(--text-normal)", background: "var(--background-secondary)",
-			border: "1px solid var(--background-modifier-border)", borderRadius: "6px", padding: "6px 8px",
-		});
-		lay(fInput, { width: "100%", boxSizing: "border-box" });
+		const fTitle = body.createDiv({ cls: "vc-excl-title", text: "文件夹（其下所有笔记不计入达标考核）" });
+		const fHint = body.createDiv({ cls: "vc-excl-hint", text: "开始输入时，Obsidian 会自动列出匹配文件夹，选中即可忽略。" });
+		const fInput = body.createEl("input", { type: "text", placeholder: "输入文件夹名…", cls: "vc-excl-input" });
 		new FolderInputSuggest(this.app, fInput, (f) => {
 			this.chosenFolders.add(f.path);
 			this.renderChips();
 		});
-		this.fChips = fSection.createDiv();
-		lay(this.fChips, { display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "8px" });
+		this.fChips = body.createDiv({ cls: "vc-excl-chips" });
 
 		// 标签
-		const tSection = body.createDiv();
-		lay(tSection, { marginTop: "14px" });
-		const tTitle = tSection.createEl("div");
-		tTitle.textContent = "标签（带该标签的笔记不计入达标考核，如 日记）";
-		vis(tTitle, { fontSize: "12px", fontWeight: "600", color: "var(--text-muted)", marginBottom: "4px" });
-		const tHint = tSection.createEl("div");
-		tHint.textContent = "开始输入时，Obsidian 会自动列出匹配标签，选中即可忽略。";
-		vis(tHint, { fontSize: "11px", color: "var(--text-faint)", marginBottom: "6px" });
-		const tInput = tSection.createEl("input", { type: "text", placeholder: "输入标签名…" });
-		vis(tInput, {
-			fontSize: "13px", color: "var(--text-normal)", background: "var(--background-secondary)",
-			border: "1px solid var(--background-modifier-border)", borderRadius: "6px", padding: "6px 8px",
-		});
-		lay(tInput, { width: "100%", boxSizing: "border-box" });
+		const tTitle = body.createDiv({ cls: "vc-excl-title is-spaced", text: "标签（带该标签的笔记不计入达标考核，如 日记）" });
+		const tHint = body.createDiv({ cls: "vc-excl-hint", text: "开始输入时，Obsidian 会自动列出匹配标签，选中即可忽略。" });
+		const tInput = body.createEl("input", { type: "text", placeholder: "输入标签名…", cls: "vc-excl-input" });
 		new TagInputSuggest(this.app, tInput, (t) => {
 			this.chosenTags.add(t.replace(/^#/, ""));
 			this.renderChips();
 		});
-		this.tChips = tSection.createDiv();
-		lay(this.tChips, { display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "8px" });
+		this.tChips = body.createDiv({ cls: "vc-excl-chips" });
 
 		this.renderChips();
 
-		// 底部
-		const foot = root.createDiv();
-		lay(foot, { display: "flex", justifyContent: "flex-end", gap: "8px", padding: "10px 14px" });
-		vis(foot, { borderTop: "1px solid var(--background-modifier-border)" });
-		const cancel = foot.createEl("button");
-		cancel.textContent = "取消";
-		vis(cancel, {
-			fontSize: "13px", padding: "5px 12px", borderRadius: "6px", cursor: "pointer",
-			background: "var(--background-secondary)", border: "1px solid var(--background-modifier-border)",
-			color: "var(--text-normal)",
-		});
+		const cancel = this.footEl.createEl("button", { text: "取消" });
 		cancel.addEventListener("click", () => this.close());
-		const ok = foot.createEl("button");
-		ok.textContent = "确定";
-		vis(ok, {
-			fontSize: "13px", fontWeight: "600", padding: "5px 14px", borderRadius: "6px", cursor: "pointer",
-			background: "var(--interactive-accent)", border: "none", color: "var(--text-on-accent)",
-		});
+		const ok = this.footEl.createEl("button", { text: "确定", cls: "mod-cta" });
 		ok.addEventListener("click", async () => {
 			const cfg = this.plugin.settings.incompleteNotes ?? DEFAULT_SETTINGS.incompleteNotes;
 			cfg.excludeFolders = [...this.chosenFolders];
@@ -1324,7 +1313,6 @@ class ExcludePickerModal extends Modal {
 			this.close();
 		});
 	}
-
 	private renderChips(): void {
 		this.fChips.empty();
 		this.tChips.empty();
@@ -1361,9 +1349,10 @@ class ExcludePickerModal extends Modal {
 		});
 		const txt = chip.createSpan();
 		txt.textContent = kind === "tag" ? "#" + label : label;
-		const x = chip.createSpan();
-		x.textContent = "×";
-		vis(x, { cursor: "pointer", color: "var(--text-muted)", fontWeight: "700", marginLeft: "2px" });
+		const x = chip.createSpan({ cls: "vc-excl-chip-x" });
+		x.setAttribute("aria-label", `移除 ${label}`);
+		x.setAttribute("title", `移除 ${label}`);
+		setIcon(x, "x");
 		x.addEventListener("click", (e) => {
 			e.stopPropagation();
 			onRemove();

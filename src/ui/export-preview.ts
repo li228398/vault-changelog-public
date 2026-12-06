@@ -2,9 +2,9 @@
 // 避免误导出。与 export-zip.ts 的 ExportPreviewModal 不同，本框按 format 渲染可读摘要，
 // 而非仅文件清单——CSV/JSON 显示行数+字段、HTML 显示包含的卡片、ICS 显示覆盖天数。
 
-import { App, Modal } from "obsidian";
+import { App } from "obsidian";
 import type { ChangeStatus } from "../models";
-import { ModalShell } from "./modal-shell";
+import { ModalShell, buildSectionCard } from "./modal-shell";
 
 export type ExportFormat = "zip" | "markdown" | "csv" | "json" | "ics" | "html-web";
 
@@ -41,12 +41,15 @@ export class ExportPreviewModal extends ModalShell {
 	}
 
 	onOpen(): void {
-		const contentEl = this.buildShell(`导出预览 ${this.data.from} → ${this.data.to}`, "file-export");
+		// P4（2026-12-05）：标题交给外壳（原来的 h3 与标题栏重复，属"重复标题"噪音）；
+		// 摘要从一块带左侧竖线的色块改成一张分节卡 —— 左侧装饰竖线在全站口径里已禁用。
+		const contentEl = this.buildShell(`导出预览 · ${this.data.from} → ${this.data.to}`, "file-export", {
+			size: "md",
+		});
 		contentEl.addClass("vc-export-preview-modal");
 
-		const header = contentEl.createDiv({ cls: "vc-epm-header" });
-		const badge = header.createSpan({ cls: `vc-er-kind vc-er-${this.data.format}`, text: FORMAT_CN[this.data.format] });
-		badge.addClass("vc-epm-format");
+		const header = contentEl.createDiv({ cls: "vc-epm-meta" });
+		header.createSpan({ cls: `vc-epm-format vc-er-kind vc-er-${this.data.format}`, text: FORMAT_CN[this.data.format] });
 		if (this.data.count > 0) {
 			header.createSpan({ cls: "vc-epm-count", text: `约 ${this.data.count} 项内容` });
 		}
@@ -54,14 +57,16 @@ export class ExportPreviewModal extends ModalShell {
 		// 产物文件名提示
 		if (this.data.fileName) {
 			const nameRow = contentEl.createDiv({ cls: "vc-epm-filename" });
-			nameRow.createSpan({ text: "将生成：" });
+			nameRow.createSpan({ text: "将生成" });
 			nameRow.createEl("code", { text: this.data.fileName });
 		}
 
-		// 可读摘要
-		const sum = contentEl.createDiv({ cls: "vc-epm-summary" });
-		for (const line of this.data.summary) {
-			sum.createDiv({ cls: "vc-epm-sum-line", text: line });
+		// 可读摘要：这次会装进什么，逐条列清
+		if (this.data.summary.length > 0) {
+			const sumBody = buildSectionCard(contentEl, { title: "将包含", icon: "list-checks" });
+			for (const line of this.data.summary) {
+				sumBody.createDiv({ cls: "vc-epm-sum-line", text: line });
+			}
 		}
 
 		// 文件清单（ZIP / Markdown 年报）
@@ -87,21 +92,16 @@ export class ExportPreviewModal extends ModalShell {
 			}
 		}
 
-		const cancelBtn = document.createElement("button");
-		cancelBtn.textContent = "取消";
+		const cancelBtn = this.footEl.createEl("button", { text: "取消" });
 		cancelBtn.addEventListener("click", () => {
 			this.resolve(false);
 			this.close();
 		});
-		this.footEl.appendChild(cancelBtn);
-		const confirmBtn = document.createElement("button");
-		confirmBtn.className = "mod-cta";
-		confirmBtn.textContent = this.data.confirmText ?? "确认导出";
+		const confirmBtn = this.footEl.createEl("button", { cls: "mod-cta", text: this.data.confirmText ?? "确认导出" });
 		confirmBtn.addEventListener("click", () => {
 			this.resolve(true);
 			this.close();
 		});
-		this.footEl.appendChild(confirmBtn);
 	}
 
 	wait(): Promise<boolean> {

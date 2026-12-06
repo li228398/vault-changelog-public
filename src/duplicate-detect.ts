@@ -1,5 +1,6 @@
 import { App, TFile, normalizePath } from "obsidian";
 import { swallow } from './core/swallow'
+import { writeJsonAtomic } from "./core/atomic-write";
 import { countTextWords } from "./utils/word-count-core";
 
 /** 一个重复/近似重复组内的文件条目。 */
@@ -184,7 +185,9 @@ async function writeDupCache(
 	env: DupCacheEnvelope,
 ): Promise<void> {
 	try {
-		await adapter.write(cachePath, JSON.stringify(env));
+		// 原子写（2026-12-06，B-3）：半截 JSON 会让下次读取回 null → 全量重扫（可接受），
+		// 但用 tmp+rename 更省一次白扫，也避免半截文件被外部工具误读。
+		await writeJsonAtomic(adapter, cachePath, env);
 	} catch (e) {
 	  /* 落盘失败不影响本次结果 */
 	  swallow('duplicate-detect:silent', e)

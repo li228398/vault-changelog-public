@@ -44,6 +44,7 @@ import {
 	selectionNavKeys,
 	sortPropValues,
 	matchesSource,
+	USAGE_RECENT_DAYS,
 	type CardItem,
 	type CardSource,
 	type SourceKind,
@@ -58,7 +59,7 @@ import {
 	countHits,
 	findSnippets,
 } from "../core/search-scan";
-import { loadSearchCache, saveSearchCache } from "../core/search-cache-store";
+import { loadSearchCache } from "../core/search-cache-store";
 import {
 	loadStarBlocks,
 	loadHeadingBookmarks,
@@ -66,6 +67,9 @@ import {
 	loadWaypointCache,
 	saveWaypointCache,
 	PLUGIN_LINK_LABEL,
+	HIGHLIGHT_PLUGIN_ID,
+	OUTLINE_PLUGIN_ID,
+	isPluginEnabled,
 	type PluginLinkItem,
 	type PluginLinkKind,
 	type WaypointCache,
@@ -290,7 +294,6 @@ export class CardWorkspaceView extends ItemView {
 	/** 正文扫描轮次标记：换词 / 关视图时作废在飞的那一轮，避免旧结果覆盖新结果。 */
 	private searchScanToken = 0;
 	/** 落盘缓存节流保存的定时器。 */
-	private cacheSaveTimer: number | null = null;
 	/** 搜索历史（最近在前，最多 10 条），持久化。 */
 	private searchHistory: string[] = [];
 	/** 第 4 期：导航筛选词（按名称过滤文件夹/标签树）。 */
@@ -439,10 +442,6 @@ export class CardWorkspaceView extends ItemView {
 		if (this.propFilterTimer !== null) {
 			window.clearTimeout(this.propFilterTimer);
 			this.propFilterTimer = null;
-		}
-		if (this.cacheSaveTimer !== null) {
-			window.clearTimeout(this.cacheSaveTimer);
-			this.cacheSaveTimer = null;
 		}
 		if (this.persistTimer !== null) {
 			window.clearTimeout(this.persistTimer);
@@ -632,7 +631,7 @@ export class CardWorkspaceView extends ItemView {
 			.filter((x): x is CardItem => !!x)
 			.sort((a, b) => scoreOf(this.searchResults.get(b.path)) - scoreOf(this.searchResults.get(a.path)))
 			.map((i) => i.path);
-		this.scheduleCacheSave();
+				// 01-7：卡片工作台不再写全库缓存（它只扫当前书架，会把整库覆盖成子范围）。
 		if (this.searchQuery) {
 			this.render();
 			// 扫描完成也会重渲染，同样要把焦点还给搜索框（P0 失焦的残留路径）
@@ -653,16 +652,6 @@ export class CardWorkspaceView extends ItemView {
 		} catch {
 			return null;
 		}
-	}
-
-	/** 落盘缓存节流保存：大库首次扫描后写一次，之后重开插件就不必再逐篇读盘。 */
-	private scheduleCacheSave(): void {
-		if (!this.plugin.settings.cwRepoOptimize) return;
-		if (this.cacheSaveTimer !== null) return;
-		this.cacheSaveTimer = window.setTimeout(() => {
-			this.cacheSaveTimer = null;
-			void saveSearchCache(this.app.vault.adapter, cacheToRecord(this.contentCache));
-		}, 4000);
 	}
 
 	/** 把落盘缓存灌进 ContentCache（打开视图时调一次）。 */
@@ -927,7 +916,9 @@ export class CardWorkspaceView extends ItemView {
 			case "task":
 				return src.value ? `未完成任务 · ${src.value}` : "未完成任务";
 			case "recent":
-				return src.value ? `最近编辑 · ${src.value}` : "最近编辑";
+				return src.value
+					? `最近 ${USAGE_RECENT_DAYS} 天 · ${src.value}`
+					: `最近编辑 · 近 ${USAGE_RECENT_DAYS} 天`;
 		}
 	}
 
@@ -1083,11 +1074,13 @@ export class CardWorkspaceView extends ItemView {
 			});
 		}
 		if (show("recent")) {
+			// 2026-11-27：范围口径此前硬编码 7 天且 UI 不显示，用户以为"一堆文件夹却不知范围"。
+			// 天数从 matchesSource 同一个常量派生，避免文案与逻辑漂移。
 			this.renderGroupedLeafSection(sections, {
 				id: "recent",
-				label: "最近编辑",
+				label: `最近编辑 · 近 ${USAGE_RECENT_DAYS} 天`,
 				icon: "file-edit",
-				emptyText: "最近 7 天没有编辑",
+				emptyText: `最近 ${USAGE_RECENT_DAYS} 天没有编辑`,
 				kind: "recent",
 			});
 		}
@@ -1096,6 +1089,26 @@ export class CardWorkspaceView extends ItemView {
 		if (show("box")) this.renderBoxesSection(sections);
 		// ⑦ 双链（出链 / 反链，基于当前打开的笔记）
 		if (show("links")) this.renderLinksSection(sections);
+	}
+
+	/**
+	 * 分区头图标（2026-12-03）：setIcon 只插 svg、**不会**给宿主写 data-icon，
+	 * 而 styles.css 里 2026-11-27 那套「按图标给分区头上语义色」的规则全靠 `[data-icon="…"]` 选中，
+	 * 于是那 20 多条一直是死代码 —— 用户看到的就是"卡片工作台图标还是黑白"。
+	 * 统一从这里出图标，属性补上，语义色才真正生效。
+	 */
+	private navIco(parent: HTMLElement, icon: string): HTMLElement {
+		const ico = parent.createSpan({ cls: "vc-cw-nav-ico" });
+		setIcon(ico, icon);
+		ico.setAttribute("data-icon", icon);
+		return ico;
+	}
+
+	/** 导航叶子图标的配色类（5 档低饱和，见 styles.css 的 .vc-cwc1–5）。 */
+	private tintClassFor(label: string): string {
+		let h = 0;
+		for (let i = 0; i < label.length; i++) h = (h * 31 + label.charCodeAt(i)) | 0;
+		return `vc-cwc${(Math.abs(h) % 5) + 1}`;
 	}
 
 	private navLeaf(
@@ -1113,6 +1126,10 @@ export class CardWorkspaceView extends ItemView {
 		row.createSpan({ cls: "vc-cw-nav-chev is-empty" });
 		const ico = row.createSpan({ cls: "vc-cw-nav-ico" });
 		setIcon(ico, opts.icon);
+		// 2026-12-02 任务②：参考图那种「彩色 + 线性图标」—— 图标仍是 Lucide 线性，
+		// 只按标签名取模上色（同一文件夹永远同色，重渲染不会乱跳）。
+		// 分区标题不染色：这样"分区标题 / 可点目标"一眼能分，不会整屏彩色噪音。
+		ico.addClass(this.tintClassFor(opts.label));
 		row.createSpan({ cls: "vc-cw-nav-label", text: opts.label });
 		row.addEventListener("click", opts.onClick);
 		if (opts.scope) this.attachScopeSelect(row, opts.scope);
@@ -1496,15 +1513,6 @@ export class CardWorkspaceView extends ItemView {
 		}
 	}
 
-	private navPlaceholder(parent: HTMLElement, label: string, icon: string): void {
-		const sec = parent.createDiv({ cls: "vc-cw-nav-section is-placeholder" });
-		const row = sec.createDiv({ cls: "vc-cw-nav-row" });
-		const ico = row.createSpan({ cls: "vc-cw-nav-ico" });
-		setIcon(ico, icon === "links-coming-soon" ? "link" : icon);
-		row.createSpan({ cls: "vc-cw-nav-label", text: label });
-		row.createSpan({ cls: "vc-cw-nav-soon", text: "即将支持" });
-	}
-
 	/**
 	 * 分区头右侧「跳转到对应视图」入口（悬停可见）。
 	 * 只给有独立视图可去的分区渲染 —— 不给点了没反应的按钮。
@@ -1537,8 +1545,7 @@ export class CardWorkspaceView extends ItemView {
 		const head = sec.createDiv({ cls: "vc-cw-nav-row is-section" });
 		const chev = head.createSpan({ cls: "vc-cw-nav-chev" });
 		setIcon(chev, this.collapsed.has(secKey) ? "chevron-right" : "chevron-down");
-		const ico = head.createSpan({ cls: "vc-cw-nav-ico" });
-		setIcon(ico, icon);
+		const ico = this.navIco(head, icon);
 		head.createSpan({ cls: "vc-cw-nav-label", text: label });
 		this.addSectionJump(head, secKey);
 		head.addEventListener("click", () => {
@@ -1565,7 +1572,7 @@ export class CardWorkspaceView extends ItemView {
 		const head = sec.createDiv({ cls: "vc-cw-nav-row is-section" });
 		const chev = head.createSpan({ cls: "vc-cw-nav-chev" });
 		setIcon(chev, this.collapsed.has("files") ? "chevron-right" : "chevron-down");
-		setIcon(head.createSpan({ cls: "vc-cw-nav-ico" }), "file-text");
+		this.navIco(head, "file-text");
 		head.createSpan({ cls: "vc-cw-nav-label", text: "文件" });
 		head.addEventListener("click", () => this.toggleCollapse("files"));
 		this.makeKeyRow(head);
@@ -1787,7 +1794,7 @@ export class CardWorkspaceView extends ItemView {
 		const head = sec.createDiv({ cls: "vc-cw-nav-row is-section" });
 		const chev = head.createSpan({ cls: "vc-cw-nav-chev" });
 		setIcon(chev, this.collapsed.has("selectedfiles") ? "chevron-right" : "chevron-down");
-		setIcon(head.createSpan({ cls: "vc-cw-nav-ico" }), "check-square");
+		this.navIco(head, "check-square");
 		head.createSpan({ cls: "vc-cw-nav-label", text: "已选文件" });
 		head.createSpan({ cls: "vc-cw-nav-count", text: String(this.selected.size) });
 		head.addEventListener("click", () => this.toggleCollapse("selectedfiles"));
@@ -1862,8 +1869,7 @@ export class CardWorkspaceView extends ItemView {
 		const head = sec.createDiv({ cls: "vc-cw-nav-row is-section" });
 		const chev = head.createSpan({ cls: "vc-cw-nav-chev" });
 		setIcon(chev, this.collapsed.has("property") ? "chevron-right" : "chevron-down");
-		const ico = head.createSpan({ cls: "vc-cw-nav-ico" });
-		setIcon(ico, "table-properties");
+		const ico = this.navIco(head, "table-properties");
 		head.createSpan({ cls: "vc-cw-nav-label", text: "属性" });
 		head.addEventListener("click", () => this.toggleCollapse("property"));
 		if (this.collapsed.has("property")) return;
@@ -2637,8 +2643,7 @@ export class CardWorkspaceView extends ItemView {
 		const head = sec.createDiv({ cls: "vc-cw-nav-row is-section" });
 		const chev = head.createSpan({ cls: "vc-cw-nav-chev" });
 		setIcon(chev, this.collapsed.has("usage") ? "chevron-right" : "chevron-down");
-		const ico = head.createSpan({ cls: "vc-cw-nav-ico" });
-		setIcon(ico, "activity");
+		const ico = this.navIco(head, "activity");
 		head.createSpan({ cls: "vc-cw-nav-label", text: "工作轨迹" });
 		this.addSectionJump(head, "usage");
 		head.addEventListener("click", () => this.toggleCollapse("usage"));
@@ -2675,8 +2680,7 @@ export class CardWorkspaceView extends ItemView {
 		const head = sec.createDiv({ cls: "vc-cw-nav-row is-section" });
 		const chev = head.createSpan({ cls: "vc-cw-nav-chev" });
 		setIcon(chev, this.collapsed.has("reading") ? "chevron-right" : "chevron-down");
-		const ico = head.createSpan({ cls: "vc-cw-nav-ico" });
-		setIcon(ico, "book-open");
+		const ico = this.navIco(head, "book-open");
 		head.createSpan({ cls: "vc-cw-nav-label", text: "在读" });
 		this.addSectionJump(head, "reading");
 		head.addEventListener("click", () => this.toggleCollapse("reading"));
@@ -2776,8 +2780,7 @@ export class CardWorkspaceView extends ItemView {
 		const head = sec.createDiv({ cls: "vc-cw-nav-row is-section" });
 		const chev = head.createSpan({ cls: "vc-cw-nav-chev" });
 		setIcon(chev, this.collapsed.has(opts.id) ? "chevron-right" : "chevron-down");
-		const ico = head.createSpan({ cls: "vc-cw-nav-ico" });
-		setIcon(ico, opts.icon);
+		const ico = this.navIco(head, opts.icon);
 		head.createSpan({ cls: "vc-cw-nav-label", text: opts.label });
 		this.addSectionJump(head, opts.id);
 		head.addEventListener("click", () => this.toggleCollapse(opts.id));
@@ -3136,6 +3139,23 @@ export class CardWorkspaceView extends ItemView {
 		if (it.linkKind && it.excerpt) excerpt.setText(it.excerpt);
 		else if (hit) void this.loadSearchSnippet(it.path, excerpt, hit);
 		else void this.loadExcerpt(it.path, excerpt);
+
+		// 2026-12-05（#19 定稿档 09）：标签 chip —— 每卡最多 3 个，多的折成「+N」。
+		// 只读 metadataCache，不读正文、不阻塞滚动；命中数（`N 处`）按同一段时不重复放两排。
+		const tagFile = this.app.vault.getAbstractFileByPath(it.path);
+		if (tagFile instanceof TFile) {
+			const tags = getNoteTags(this.app, tagFile);
+			if (tags.length) {
+				const tagRow = card.createDiv({ cls: "vc-cw-card-tags" });
+				tags.slice(0, 3).forEach((tg) => {
+					tagRow.createSpan({ cls: "vc-cw-tag-chip", text: `#${tg}` });
+				});
+				if (tags.length > 3) {
+					const moreTag = tagRow.createSpan({ cls: "vc-cw-tag-chip is-more", text: `+${tags.length - 3}` });
+					moreTag.title = tags.slice(3).map((x) => `#${x}`).join("  ");
+				}
+			}
+		}
 
 		const meta = card.createDiv({ cls: "vc-cw-card-meta" });
 		// 已选模式：卡片首位显示「来源」（在哪个范围选的；只上溯一级，如 `收件箱` / `#标签`）。
@@ -4135,7 +4155,7 @@ export class CardWorkspaceView extends ItemView {
 			head.createSpan({ cls: "vc-cw-nav-chev" }),
 			this.collapsed.has("fav") ? "chevron-right" : "chevron-down",
 		);
-		setIcon(head.createSpan({ cls: "vc-cw-nav-ico" }), "star");
+		this.navIco(head, "star");
 		head.createSpan({ cls: "vc-cw-nav-label", text: "收藏" });
 		this.addSectionJump(head, "fav");
 		head.addEventListener("click", () => this.toggleCollapse("fav"));
@@ -4201,6 +4221,15 @@ export class CardWorkspaceView extends ItemView {
 		this.searchScanToken++;
 		if (Platform.isMobile) this.mobileDetail = true;
 		this.render();
+	}
+
+	/** 卡片盒异步动作的统一收口：任何失败都变 Notice，不再产生 unhandled rejection。 */
+	private runBoxAction(action: () => Promise<void>, what: string): void {
+		void action().catch((e: unknown) => {
+			const msg = e instanceof Error ? e.message : String(e ?? "未知错误");
+			console.error(`[card-workspace] ${what} 失败`, e);
+			new Notice(`❌ ${what}失败：${msg}`);
+		});
 	}
 
 	private async saveCurrentAsBox(): Promise<void> {
@@ -4283,14 +4312,14 @@ export class CardWorkspaceView extends ItemView {
 			head.createSpan({ cls: "vc-cw-nav-chev" }),
 			this.collapsed.has("box") ? "chevron-right" : "chevron-down",
 		);
-		setIcon(head.createSpan({ cls: "vc-cw-nav-ico" }), "package");
+		this.navIco(head, "package");
 		head.createSpan({ cls: "vc-cw-nav-label", text: "卡片盒" });
 		const add = head.createSpan({ cls: "vc-cw-nav-add" });
 		setIcon(add, "plus");
 		add.title = "把当前视图存为卡片盒";
 		add.addEventListener("click", (ev) => {
 			ev.stopPropagation();
-			void this.saveCurrentAsBox();
+			this.runBoxAction(() => this.saveCurrentAsBox(), "新建卡片盒");
 		});
 		head.addEventListener("click", () => this.toggleCollapse("box"));
 		if (this.collapsed.has("box")) return;
@@ -4313,15 +4342,15 @@ export class CardWorkspaceView extends ItemView {
 					i
 						.setTitle("用当前视图更新此盒")
 						.setIcon("refresh-cw")
-						.onClick(() => void this.updateBoxFromCurrent(b)),
+						.onClick(() => this.runBoxAction(() => this.updateBoxFromCurrent(b), "更新卡片盒")),
 				);
-				m.addItem((i) => i.setTitle("重命名…").setIcon("pencil").onClick(() => void this.renameBox(b)));
+				m.addItem((i) => i.setTitle("重命名…").setIcon("pencil").onClick(() => this.runBoxAction(() => this.renameBox(b), "重命名卡片盒")));
 				if (b.removed.length) {
 					m.addItem((i) =>
 						i
 							.setTitle(`恢复已移出的 ${b.removed.length} 篇`)
 							.setIcon("undo-2")
-							.onClick(() => void this.boxRestoreRemoved(b)),
+							.onClick(() => this.runBoxAction(() => this.boxRestoreRemoved(b), "恢复卡片盒笔记")),
 					);
 				}
 				m.addSeparator();
@@ -4330,7 +4359,7 @@ export class CardWorkspaceView extends ItemView {
 						.setTitle("删除卡片盒")
 						.setIcon("trash-2")
 						.setWarning(true)
-						.onClick(() => void this.deleteBox(b)),
+						.onClick(() => this.runBoxAction(() => this.deleteBox(b), "删除卡片盒")),
 				);
 				m.showAtMouseEvent(ev);
 			});
@@ -4458,16 +4487,15 @@ export class CardWorkspaceView extends ItemView {
 		const head = sec.createDiv({ cls: "vc-cw-nav-row is-section" });
 		const chev = head.createSpan({ cls: "vc-cw-nav-chev" });
 		setIcon(chev, this.collapsed.has("plugin-links") ? "chevron-right" : "chevron-down");
-		const ico = head.createSpan({ cls: "vc-cw-nav-ico" });
-		setIcon(ico, "plug");
+		const ico = this.navIco(head, "plug");
 		head.createSpan({ cls: "vc-cw-nav-label", text: "三插件联动" });
 		head.addEventListener("click", () => this.toggleCollapse("plugin-links"));
 		if (this.collapsed.has("plugin-links")) return;
 		const list = sec.createDiv({ cls: "vc-cw-nav-tree" });
-		const rows: Array<{ kind: PluginLinkKind; icon: string; tip: string }> = [
-			{ kind: "star", icon: "star", tip: "高亮块插件 · dynamic-data.json 里 isStar 的块" },
-			{ kind: "bookmark", icon: "bookmark", tip: "大纲插件 · heading-bookmarks.json 收藏树" },
-			{ kind: "waypoint", icon: "milestone", tip: "大纲插件 · 正文里的 🧭 路标行" },
+		const rows: Array<{ kind: PluginLinkKind; icon: string; tip: string; pluginId?: string }> = [
+			{ kind: "star", icon: "star", tip: "高亮块插件 · dynamic-data.json 里 isStar 的块", pluginId: HIGHLIGHT_PLUGIN_ID },
+			{ kind: "bookmark", icon: "bookmark", tip: "大纲插件 · heading-bookmarks.json 收藏树", pluginId: OUTLINE_PLUGIN_ID },
+			{ kind: "waypoint", icon: "milestone", tip: "大纲插件 · 正文里的 🧭 路标行", pluginId: OUTLINE_PLUGIN_ID },
 		];
 		for (const r of rows) {
 			const row = list.createDiv({ cls: "vc-cw-nav-row" });
@@ -4477,9 +4505,18 @@ export class CardWorkspaceView extends ItemView {
 			label.setAttribute("aria-label", r.tip);
 			const count = row.createSpan({ cls: "vc-cw-nav-count" });
 			const cached = this.pluginLinkCache.get(r.kind);
-			count.setText(cached ? String(cached.length) : this.pluginLinkLoading === r.kind ? "…" : "点我加载");
+			// VC-R7：对方插件未安装时给「去安装」引导，不显示「点我加载」误导。
+			const installed = !r.pluginId || isPluginEnabled(this.app, r.pluginId);
+			count.setText(!installed ? "去安装" : cached ? String(cached.length) : this.pluginLinkLoading === r.kind ? "…" : "点我加载");
+			if (!installed) count.addClass("is-unavailable");
 			if (this.pluginLinkKind === r.kind) row.addClass("is-active");
-			row.addEventListener("click", () => void this.applyPluginLink(r.kind));
+			row.addEventListener("click", () => {
+				if (!installed) {
+					void (this.app as any).setting?.openTabById?.("community-plugins");
+					return;
+				}
+				void this.applyPluginLink(r.kind);
+			});
 		}
 	}
 
@@ -4632,7 +4669,7 @@ export class CardWorkspaceView extends ItemView {
 			head.createSpan({ cls: "vc-cw-nav-chev" }),
 			this.collapsed.has("links") ? "chevron-right" : "chevron-down",
 		);
-		setIcon(head.createSpan({ cls: "vc-cw-nav-ico" }), "link");
+		this.navIco(head, "link");
 		head.createSpan({ cls: "vc-cw-nav-label", text: "双链" });
 		this.addSectionJump(head, "links");
 		head.addEventListener("click", () => this.toggleCollapse("links"));

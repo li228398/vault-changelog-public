@@ -103,8 +103,10 @@ describe("E · 筛选口径显式化（收敛为单个循环按钮）", () => {
 		v.renderHeader(r);
 		const chips = Array.from(r.querySelectorAll(".vc-rc-chip")) as HTMLElement[];
 		expect(chips.length).toBe(1);
-		expect(chips[0].textContent).toBe("在读 ⇄");
-		// 当前口径 + 下一个口径都写进 title，否则「循环」没有提示
+		// T5 S1：口径从 title 提到按钮文字——手机无 hover 也要看懂范围
+		// V4：⇄ 字符换成图标，按钮文字只留口径本身（图标不产生文本）
+		expect(chips[0].textContent).toContain("全库");
+		// 当前口径 + 下一个口径仍写进 title（桌面 hover 看详情）
 		expect(chips[0].getAttribute("title")).toContain("全库");
 		expect(chips[0].getAttribute("title")).toContain("已完成");
 	});
@@ -118,7 +120,7 @@ describe("E · 筛选口径显式化（收敛为单个循环按钮）", () => {
 		const r = root();
 		v.renderHeader(r);
 		const chip = r.querySelector(".vc-rc-chip") as HTMLElement;
-		expect(chip.textContent).toBe("全部 ⇄");
+		expect(chip.textContent).toBe("全部 · 当天");
 		chip.click();
 		expect(v.filter).toBe("reading");
 		expect(rendered).toBe(1);

@@ -799,10 +799,10 @@ describe("书架浏览模式：四层书架 ↔ 已读事件流", () => {
 			expect(c.getAttribute("role")).toBe("button");
 			expect(c.getAttribute("tabindex")).toBe("0");
 		}
-		// 元信息行：所属知识域 + 字数（数据源 makeBookItem 已算好，无需额外读文件）
+		// 元信息行：所属知识域 + 字数（2026-11-30：📍 前缀已移除，断言实际域名）
 		expect(
 			container.querySelector(".vc-bs-scard-meta")?.textContent ?? "",
-		).toContain("📍");
+		).toContain("书架");
 	});
 
 	it("跳转笔记走独立按钮：点它只跳笔记，不顺带弹出阅读详情", async () => {

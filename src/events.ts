@@ -1,4 +1,7 @@
 import { DataAdapter, normalizePath } from "obsidian";
+import { writeTextAtomic } from "./core/atomic-write";
+import { logWarn } from "./core/log";
+import { swallow } from "./core/swallow";
 
 // 合并 / 拆分 / 重组 事件模型与存储（看板「重组 · 合并 · 拆分」卡 + 文件徽章共用）。
 // 事件与快照后端无关，存于插件数据目录（与快照仓库同目录 events.json），
@@ -106,14 +109,39 @@ export class EventsStore {
 			this.cache = list;
 			this.cacheStamp = stamp;
 			return list.slice();
-		} catch {
+		} catch (e) {
+			// 2026-12-06（B-3）：读坏了不能只返回 []——调用方 add() 会拿「空 + 1 条」写回去，
+			// 半截文件里还能救的事件就此被覆盖。这里先把坏文件改名留证，再按空处理。
+			await this.quarantine(e);
 			return [];
+		}
+	}
+
+	/** 把读不动的 events.json 改名留证（同步盘 rename 失败则保留原文件，仅记日志）。 */
+	private async quarantine(reason: unknown): Promise<void> {
+		try {
+			if (!(await this.adapter.exists(this.path))) return;
+			const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+			await this.adapter.rename(this.path, `${this.path}.corrupt-${ts}`);
+			logWarn(
+				"事件文件损坏，已留证并从空历史启动",
+				`留证：${this.path}.corrupt-${ts}；原因：${
+					reason instanceof Error ? reason.message : String(reason)
+				}`,
+			);
+		} catch (e) {
+			swallow("events:quarantine", e);
 		}
 	}
 
 	private async persist(events: ChangelogEvent[]): Promise<void> {
 		await this.ensureDir();
-		await this.adapter.write(this.path, JSON.stringify(events, null, 2));
+		// 原子写（2026-12-06，B-3）：原来直接 write，写到一半断掉会留下半截 JSON，
+		// 下次 load 的 JSON.parse 抛错 → catch 返回 [] → 下一次 add 用「空 + 1 条」覆盖，
+		// 整份事件历史就此蒸发。改走 tmp → rename，并带读回 parse 校验。
+		await writeTextAtomic(this.adapter, this.path, JSON.stringify(events, null, 2), {
+			verify: "json",
+		});
 		// 写后同步缓存：下次 load 命中缓存，且用写后指纹校准
 		this.cache = events.slice();
 		this.cacheStamp = await this.stamp();

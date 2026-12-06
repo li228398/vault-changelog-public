@@ -102,11 +102,11 @@ export class RefactorOutlinePanel {
 	private buildShell(): void {
 		const c = this.host;
 		if (this.opts.showHeader !== false) {
-			c.createEl("h3", { text: "📑 笔记重构 · 大纲选择" });
+			c.createEl("h3", { text: "笔记重构 · 大纲选择" });
 		}
 
 		const info = c.createDiv({ cls: "vc-sm-info" });
-		info.createSpan({ text: `📄 ${this.file.path}` });
+		info.createSpan({ cls: "vc-sm-info-path", text: this.file.path });
 		this.countEl = info.createSpan({ text: "（未选择）" });
 
 		// ── 工具栏 ──────────────────────────────────────────────
@@ -156,8 +156,8 @@ export class RefactorOutlinePanel {
 		const more = bar.createEl("button", { cls: "vc-ref-more", text: "⋯ 重构" });
 		this.menuEl = bar.createDiv({ cls: "vc-ref-menu" });
 		this.menuEl.style.display = "none";
-		this.splitItemEl = this.menuEl.createEl("button", { cls: "vc-ref-menu-item", text: "✂️ 拆分到新文件" });
-		this.moveItemEl = this.menuEl.createEl("button", { cls: "vc-ref-menu-item", text: "➡️ 移动到…" });
+		this.splitItemEl = this.menuEl.createEl("button", { cls: "vc-ref-menu-item", text: "拆分到新文件" });
+		this.moveItemEl = this.menuEl.createEl("button", { cls: "vc-ref-menu-item", text: "移动到…" });
 		more.addEventListener("click", (e) => {
 			e.stopPropagation();
 			this.menuEl.style.display = this.menuEl.style.display === "none" ? "flex" : "none";
@@ -287,18 +287,18 @@ export class RefactorOutlinePanel {
 		c.addClass("vc-sm");
 		c.addClass("vc-refactor-outline");
 
-		c.createEl("h3", { text: action === "split" ? "✂️ 拆分预览（确认范围）" : "➡️ 移动预览（确认范围）" });
+		c.createEl("h3", { text: action === "split" ? "拆分预览（确认范围）" : "移动预览（确认范围）" });
 
 		const info = c.createDiv({ cls: "vc-sm-info" });
-		info.createSpan({ text: `📄 ${this.file.path}` });
+		info.createSpan({ cls: "vc-sm-info-path", text: this.file.path });
 		const modeLabel =
 			this.mode === "byLevel"
 				? `按 H${this.byLevel} 批量`
 				: this.mode === "headingBelow"
 					? "标题及以下（到文末）"
 					: "子树（本章节+子章节）";
-		info.createSpan({ text: `🏷️ 范围模式：${modeLabel}` });
-		info.createSpan({ text: `🔢 共 ${ranges.length} 段` });
+		info.createSpan({ text: `范围模式：${modeLabel}` });
+		info.createSpan({ text: `共 ${ranges.length} 段` });
 
 		const list = c.createDiv({ cls: "vc-ref-preview" });
 		const items = previewItems(ranges);

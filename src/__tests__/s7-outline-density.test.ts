@@ -31,28 +31,26 @@ describe("2026-11-25：条目标题最多两行（取代 BX-22 的单行省略�
 		expect(SRC).toMatch(/note\.title =\s*\n?\s*\(ev\.note \?\? "（空条目）"\)/);
 	});
 
-	it("行内 ↗ 按钮是**宽高一起写死的方形**（防 Obsidian 的 30px 默认 height，也防手机 40px 触摸规则撑成竖条）", () => {
-		// 2026-10-31：原来只锁 height，手机上被「触摸目标 ≥40px」撑成 23×40 竖条。
-		// 现在宽高同源 —— 谁再动高度，宽度也跟着变，不会再变竖。
-		expect(CSS).toMatch(/\.vc-obd-item-jump \{[^}]*width: 22px/);
-		expect(CSS).toMatch(/\.vc-obd-item-jump \{[^}]*height: 22px/);
-		expect(CSS).toMatch(/\.vc-obd-item-jump \{[^}]*min-height: 22px/);
-		// 手机放大成 28×28（用户 2026-10-31 拍板）
-		expect(CSS).toMatch(
-			/@media \(max-width: 640px\), \(pointer: coarse\) \{[\s\S]*?\.vc-obd-item-jump \{[^}]*width: 28px/,
-		);
+	it("2026-11-27：↗ 跳转按钮已移除，改为整行点击跳转（不再需要方形按钮护栏）", () => {
+		// 用户反馈：独立 ↗ 按钮多余，点整行即跳更直觉。
+		expect(SRC).not.toMatch(/createEl\("button", \{ text: "↗"/);
+		expect(SRC).toMatch(/wrap\.addEventListener\("click", \(\) => void this\.jumpToEntry\(ev\)\)/);
 	});
 });
 
 describe("组头：单行（原来两行 + ＋ 换行 = 86.8px）", () => {
-	it("组头 flex-wrap 是 nowrap", () => {
+	it("组头 flex-wrap 是 nowrap（条目用 wrap 是 2026-11-27 新布局，不冲突）", () => {
 		expect(SRC).toMatch(/flexWrap: "nowrap"/);
-		expect(SRC).not.toMatch(/flexWrap: "wrap"/);
+		expect(SRC).toMatch(/display: "flex", alignItems: "flex-start", flexWrap: "wrap"/);
 	});
 
-	it("文档名占剩余宽度并单行省略，不再 100% 独占一行", () => {
+	it("2026-12-01：条目标题与 H1 徽标同一行（↗ 已移除，不再需要 100% 独占）", () => {
+		expect(SRC).toMatch(/flex: "1 1 auto", minWidth: "0"/);
+		expect(SRC).toMatch(/display: "flex", alignItems: "flex-start", flexWrap: "wrap"/);
+	});
+
+	it("组头文档名占剩余宽度并单行省略，不再 100% 独占一行", () => {
 		expect(SRC).toMatch(/flex: "1 1 auto",\s*\n\s*minWidth: "0",\s*\n\s*whiteSpace: "nowrap"/);
-		expect(SRC).not.toMatch(/flex: "1 1 100%"/);
 	});
 
 	it("完整路径写进 title（截断后仍能看到全名）", () => {

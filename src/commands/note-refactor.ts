@@ -18,6 +18,7 @@ import { App, Modal, Notice, MarkdownView, MarkdownFileInfo, SuggestModal, TFile
 import type VaultChangelog from "../main";
 import { injectVcFeatureStyles } from "../ui/components";
 import { NoteRefactorOutlineModal } from "./note-refactor-outline-modal";
+import { ModalShell } from "../ui/modal-shell";
 import { ChangelogEvent, ChangelogEventType } from "../events";
 import { auditLog } from "../core/audit-log";
 import { captureYearFolder, ensureCaptureSettings } from "../capture-inbox";
@@ -227,7 +228,7 @@ export class FileSuggestModal extends SuggestModal<TFile> {
 	}
 }
 
-export class NoteRefactorModal extends Modal {
+export class NoteRefactorModal extends ModalShell {
 	private lines: string[];
 	private heading: { level: number; startLine: number; text: string } | null;
 
@@ -242,26 +243,20 @@ export class NoteRefactorModal extends Modal {
 
 	onOpen(): void {
 		injectVcFeatureStyles();
-		const { contentEl } = this;
-		contentEl.empty();
-		contentEl.addClass("vc-sm");
-		contentEl.createEl("h3", { text: "笔记重构（按当前位置：拆分 / 移动 / 合并）" });
+		this.contentEl.addClass("vc-sm");
+		// P8（2026-12-05）：收进外壳 —— 标题进壳头，出口（打开大纲视图 / 关闭）进底栏。
+		const body = this.buildShell("笔记重构 · 按当前位置拆分 / 移动 / 合并", "split", { size: "lg" });
+		const contentEl = body;
 
 		const info = contentEl.createDiv({ cls: "vc-sm-info" });
 		const headingText = this.heading
 			? `H${this.heading.level}「${this.heading.text}」`
 			: "（光标不在任何标题下，仅「按大纲等级拆分」可用）";
-		info.createSpan({ text: `📄 ${this.ctx.file.path}` });
-		info.createSpan({ text: `🔢 第 ${this.ctx.cursorLine + 1} 行` });
-		info.createSpan({ text: `🏷️ 当前标题：${headingText}` });
+		info.createSpan({ cls: "vc-sm-info-path", text: this.ctx.file.path });
+		info.createSpan({ text: `第 ${this.ctx.cursorLine + 1} 行` });
+		info.createSpan({ text: `当前标题：${headingText}` });
 
-		// 一体化入口：动作版快，大纲视图能勾选多个标题批量拆 —— 两者共用同一套引擎（2026-10-23）
-		const jump = contentEl.createDiv({ cls: "vc-sm-actions" });
-		const jumpBtn = jump.createEl("button", { cls: "vc-sm-jump-outline", text: "🧭 打开大纲视图（可勾选多个标题）" });
-		jumpBtn.addEventListener("click", () => {
-			this.close();
-			new NoteRefactorOutlineModal(this.plugin, this.ctx.file).open();
-		});
+		// P8（2026-12-05）：入口从正文顶部挪到底栏，正文直接从「大纲速览」开始。
 
 		// 📑 大纲速览（2026-10-23 用户反馈"看不见大纲"）：有标题就列标题 + 每节字数，
 		// 没有标题就给正文预览与总字数 —— 重构前先能判断"拆开会得到什么"。
@@ -278,7 +273,7 @@ export class NoteRefactorModal extends Modal {
 		const belowChars = this.heading ? this.countChars(this.heading.startLine, this.lines.length) : 0;
 		const size = (n: number): string => (n > 0 ? `（约 ${n} 字）` : "");
 
-		this.addSection(contentEl, "✂️ 拆分（生成新文件）");
+		this.addSection(contentEl, "拆分（生成新文件）");
 		const splitOps = contentEl.createDiv({ cls: "vc-sm-ops" });
 		this.addOp(
 			splitOps,
@@ -304,7 +299,7 @@ export class NoteRefactorModal extends Modal {
 		);
 
 		// ── 移动 ───────────────────────────────────────────────
-		this.addSection(contentEl, "➡️ 移动（追加到其它文件）");
+		this.addSection(contentEl, "移动（追加到其它文件）");
 		const moveOps = contentEl.createDiv({ cls: "vc-sm-ops" });
 		this.addOp(
 			moveOps,
@@ -328,7 +323,7 @@ export class NoteRefactorModal extends Modal {
 		);
 
 		// ── 合并 ───────────────────────────────────────────────
-		this.addSection(contentEl, "📥 合并（删除原文件）");
+		this.addSection(contentEl, "合并（删除原文件）");
 		const mergeOps = contentEl.createDiv({ cls: "vc-sm-ops" });
 		this.addOp(
 			mergeOps,
@@ -336,6 +331,17 @@ export class NoteRefactorModal extends Modal {
 			`把当前整篇笔记内容${size(whole)}追加到另一篇笔记末尾，并删除原文件；目标记录「合并自」。`,
 			() => new FileSuggestModal(this.app, this.ctx.file.path, (t) => this.showMergeConfirm(t)).open(),
 		);
+
+		// P8：底栏出口
+		const spacer = this.footEl.createDiv({ cls: "vc-shell-foot-spacer" });
+		spacer.style.setProperty("flex", "1");
+		const jumpBtn = this.footEl.createEl("button", { cls: "vc-sm-jump-outline", text: "打开大纲视图（可勾选多个标题）" });
+		jumpBtn.addEventListener("click", () => {
+			this.close();
+			new NoteRefactorOutlineModal(this.plugin, this.ctx.file).open();
+		});
+		const closeBtn = this.footEl.createEl("button", { text: "关闭" });
+		closeBtn.addEventListener("click", () => this.close());
 	}
 
 	/** 粗略字数（非空白字符数）——只用于给用户一个量级判断。 */

@@ -163,20 +163,23 @@ describe("按文件聚合：折叠 / 展开", () => {
 		expect(heads(v)[0].classList.contains("is-collapsed")).toBe(false);
 	});
 
-	it("「折叠全部文件 / 展开全部文件」二态切换并回显文案", async () => {
+	it("「折叠全部文件 / 展开全部文件」是两颗固定语义图标钮（2026-12-05）", async () => {
 		const v = await makeView();
-		const btn = v.foldAllBtn as HTMLButtonElement;
-		expect(btn.textContent).toBe("折叠全部文件");
-		expect(btn.style.display).not.toBe("none");
+		const col = v.foldAllCollapseBtn as HTMLButtonElement;
+		const exp = v.foldAllExpandBtn as HTMLButtonElement;
+		expect(col.style.display).not.toBe("none");
+		expect(col.getAttribute("aria-label")).toContain("折叠全部文件");
+		expect(exp.disabled).toBe(true); // 还没折叠时，展开钮无意义 → 置灰
 
-		btn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+		col.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 		expect(cards(v).length).toBe(0);
 		expect(heads(v).length).toBe(3); // 文件列表仍在，便于逐个展开
-		expect(v.foldAllBtn.textContent).toBe("展开全部文件");
+		expect(exp.disabled).toBe(false);
+		expect(col.disabled).toBe(true);
 
-		v.foldAllBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+		exp.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 		expect(cards(v).length).toBe(6);
-		expect(v.foldAllBtn.textContent).toBe("折叠全部文件");
+		expect(col.disabled).toBe(false);
 	});
 
 	it("折叠后键盘上下选择跳过被折叠的文件（不会选中看不见的项）", async () => {
@@ -206,7 +209,7 @@ describe("按文件聚合：折叠 / 展开", () => {
 		v.renderResults(["联邦制"]);
 		expect(cards(v).length).toBe(2);
 
-		v.foldAllBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+		v.foldAllCollapseBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 		expect(v.foldAllMode).toBe(true);
 		expect(cards(v).length).toBe(0);
 
@@ -217,18 +220,18 @@ describe("按文件聚合：折叠 / 展开", () => {
 
 		expect(cards(v).length).toBe(0); // 新加载出的「乙 / 丙」也不得展开
 		expect(heads(v).length).toBe(3); // 分组头都在，便于逐个展开
-		expect(v.foldAllBtn.textContent).toBe("展开全部文件"); // 按钮态不回退
+		expect(v.foldAllExpandBtn.disabled).toBe(false); // 展开钮可用，说明整体确处折叠态
 	});
 
 	it("「折叠全部」模式下点单个分组头可例外展开，其余仍折叠", async () => {
 		const v = await makeView();
-		v.foldAllBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+		v.foldAllCollapseBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 		expect(cards(v).length).toBe(0);
 
 		heads(v)[0].dispatchEvent(new MouseEvent("click", { bubbles: true })); // 单独展开「甲」
 		expect(cards(v).length).toBe(2);
 		expect(heads(v)[1].classList.contains("is-collapsed")).toBe(true);
-		expect(v.foldAllBtn.textContent).toBe("展开全部文件"); // 整体仍处折叠态
+		expect(v.foldAllExpandBtn.disabled).toBe(false); // 整体仍处折叠态
 	});
 });
 

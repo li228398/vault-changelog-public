@@ -29,7 +29,7 @@ export class DocDupDedupeModal extends ModalShell {
 	}
 
 	onOpen(): void {
-		const body = this.buildShell("删除重复片段", "trash-2");
+		const body = this.buildShell("删除重复片段", "trash-2", { danger: true });
 		this.modalEl.addClass("vc-dedupe-modal");
 
 		body.createDiv({

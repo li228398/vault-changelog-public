@@ -23,6 +23,7 @@ import {
 	type NeighborItem,
 } from "../core/doc-neighborhood-build";
 import { buildHeaderCard } from "../ui/header-card";
+import { expandCollapseButtons } from "../ui/expand-collapse";
 import { isHeadCollapsed, setHeadCollapsed } from "../ui/head-collapse";
 import { swallow } from '../core/swallow'
 
@@ -230,6 +231,9 @@ export class TagTreeView extends ItemView {
 	private fileTagsCache: Map<string, string[]> = new Map(); // 文件→标签缓存（renderFiles 第三行用）
 	private rendering = false; // 渲染进行中标志：防止并行 doRender 互相覆盖 DOM（竞态导致丢标签）
 	private pendingRefresh = false; // 渲染进行中又来刷新：当前渲染结束后补一次
+	// 输入指纹：广播来了先比对，没变就不碰 DOM（修「放着不动也闪烁」，01-5）
+	private lastSig: string | null = null;
+	private forceNext = true; // 用户操作路径强制重画，跳过指纹比对
 	private histCache = new Map<string, { t: number; v: SlimHist }>(); // 历史派生字段 TTL 缓存
 	private readonly HIST_TTL = 30000; // 30s：侧栏视图可接受短暂陈旧，换取大幅减少 git 子进程
 
@@ -363,15 +367,29 @@ export class TagTreeView extends ItemView {
 		  /* noop */
 		  swallow('views/tag-tree-view:silent', e)
 		}
+		// ① 指纹比对：标签集合 + 影响渲染的视图状态都没变，就直接返回，不碰 DOM。
+		//    store 广播与 metadataCache.changed 这两条自动路径都走这里，避免"没变化也整树重画"。
+		const fileTags = this.collectTags();
+		const sig = this.inputSignature(fileTags);
+		const isFirstPaint = this.lastSig === null;
+		if (!this.forceNext && sig === this.lastSig) return;
+		this.forceNext = false;
+		this.lastSig = sig;
+
 		this.rendering = true;
+		const scrollTop = root.scrollTop;
 		try {
-			// 大库重算期间显示提示，避免白屏误判卡死
-			root.empty();
-			const loading = root.createDiv({ cls: "vc-tag-loading", text: "正在统计…" });
-			// 让 loading 先绘制一帧再同步跑重计算
-			await new Promise((r) => requestAnimationFrame(() => r(null)));
-			loading.remove();
-			await this.render(root);
+			// ② 离屏构建后一次性替换：不再 empty() 出空白帧（只有首次渲染显示"正在统计…"）。
+			const host = root.ownerDocument.createElement("div");
+			if (isFirstPaint && root.isConnected) {
+				root.empty();
+				root.createDiv({ cls: "vc-tag-loading", text: "正在统计…" });
+				await new Promise((r) => requestAnimationFrame(() => r(null)));
+			}
+			await this.render(host, fileTags);
+			if (this.closed || !this.rootEl) return;
+			root.replaceChildren(...Array.from(host.children));
+			root.scrollTop = scrollTop;
 		} finally {
 			this.rendering = false;
 			if (this.pendingRefresh) {
@@ -381,22 +399,47 @@ export class TagTreeView extends ItemView {
 		}
 	}
 
-	private async render(root: HTMLElement): Promise<void> {
+	/** 廉价扫描：仅从 metadataCache 取每个 md 文件的标签（不碰后端历史）。 */
+	private collectTags(): Map<string, string[]> {
+		const out = new Map<string, string[]>();
+		for (const file of this.app.vault.getMarkdownFiles()) {
+			out.set(file.path, getNoteTags(this.app, file));
+		}
+		return out;
+	}
+
+	/** 渲染输入指纹：标签集合（含顺序）+ 会影响呈现的视图状态。 */
+	private inputSignature(fileTags: Map<string, string[]>): string {
+		const tags: string[] = [];
+		for (const [p, t] of fileTags) tags.push(`${p}:${t.join(",")}`);
+		return [
+			tags.join(";"),
+			this.filterText,
+			this.sortMode,
+			this.focusMode ? "1" : "0",
+			this.pinnedPath ?? "",
+			String(this.collapsed.size),
+			String(this.expandedBig.size),
+			String(this.branchCap),
+			[...this.skipRoots].sort().join(","),
+			[...(this.plugin.settings.tagTreeIgnoreTags ?? [])].sort().join(","),
+		].join("|");
+	}
+
+	private async render(root: HTMLElement, preTags?: Map<string, string[]>): Promise<void> {
 		if (this.closed) return; // 视图已关闭，放弃渲染，避免写入已卸载 DOM
 		// 1. 全库文件 → 标签命中
 		const files = this.app.vault.getMarkdownFiles();
 		const tagUniverse = new Set<string>();
 		const fileHits = new Map<string, TagFileHit[]>();
-		const fileTags = new Map<string, string[]>(); // path -> 该文件标签（仅算一次，挂树阶段复用）
+		const fileTags = preTags ?? new Map<string, string[]>(); // path -> 该文件标签（仅算一次，挂树阶段复用）
 		this.fileTagsCache = fileTags;
 
 		// 1a. 第一遍：仅取标签（来源 metadataCache，廉价、不碰后端历史）。
 		//     同时收集「有标签的文件」路径，供后续按需拉历史（无标签文件 net 恒为 0，无需拉历史）。
 		const taggedPaths: string[] = [];
-		for (const file of files) {
-			const tags = getNoteTags(this.app, file);
-			fileTags.set(file.path, tags);
-			if (tags.length > 0) taggedPaths.push(file.path);
+		for (const [path, tags] of fileTags) {
+			if (tags.length > 0) taggedPaths.push(path);
 			for (const t of tags) tagUniverse.add(t);
 		}
 
@@ -693,7 +736,7 @@ export class TagTreeView extends ItemView {
 		// 主体标签树整体包进卡片（统一 .vc-card 边界 + 标题栏），保留 .vc-tag-body 布局语义
 		// R3-b（2026-11-25）：☰ 统一走 .view-content 之前的公共导航卡，卡头不再自渲染按钮。
 		const treeCard = buildCard({
-			icon: "🏷️",
+			icon: "tag",
 			title: "标签树",
 			content: document.createElement("div"),
 		});
@@ -737,12 +780,13 @@ export class TagTreeView extends ItemView {
 		);
 
 		const meta = row.createDiv({ cls: "vc-tag-meta" });
-		meta.createSpan({ cls: "vc-tag-words", text: `✍ ${fmtCount(totalWords)}` });
-		meta.createSpan({
-			cls: "vc-tag-net" + (totalNet >= 0 ? " vc-pos" : " vc-neg"),
-			text: `${totalNet >= 0 ? "▲" : "▼"} ${fmtCount(Math.abs(totalNet))}`,
-			attr: { title: "净变动：无标签文件合计净增/净减字数（红减绿增）" },
-		});
+		const words = meta.createSpan({ cls: "vc-tag-words" });
+		setIcon(words.createSpan({ cls: "vc-tag-ico vc-ico--calm" }), "pen-line");
+		words.createSpan({ text: fmtCount(totalWords) });
+		const net = meta.createSpan({ cls: "vc-tag-net" + (totalNet >= 0 ? " vc-pos" : " vc-neg") });
+		setIcon(net.createSpan({ cls: "vc-tag-ico" }), totalNet >= 0 ? "arrow-up" : "arrow-down");
+		net.createSpan({ text: fmtCount(Math.abs(totalNet)) });
+		net.setAttribute("title", "净变动：无标签文件合计净增/净减字数（红减绿增）");
 
 		// 可折叠（默认折叠，避免无标签文件刷屏；点击整行展开/收起，与标签树一致）。
 		const filesWrap = row.createDiv({ cls: "vc-tag-files" });
@@ -871,10 +915,21 @@ export class TagTreeView extends ItemView {
 						void this.doRender(this.rootEl!);
 					},
 				},
+				// 2026-12-03：两颗固定语义（向外=展开 / 向内=折叠），不再一颗变脸；
+				// 聚焦模式不渲染整棵树，故不给这两颗。
+				...(this.focusMode
+					? []
+					: expandCollapseButtons({
+							canExpand: this.collapsed.size > 0,
+							canCollapse: collectCollapseKeys(this.allRoots).size > this.collapsed.size,
+							expandTitle: "展开全部标签",
+							collapseTitle: "折叠全部标签",
+							onExpand: expandAll,
+							onCollapse: collapseAll,
+							datasetKey: "tag-expand-collapse",
+						})),
 			],
 			more: [
-				{ label: "折叠全部标签", icon: "chevrons-down-up", group: "树", onClick: collapseAll },
-				{ label: "展开全部标签", icon: "chevrons-up-down", group: "树", onClick: expandAll },
 				{
 					label: this.sortMode === "count" ? "排序：按数量（点一下切时间）" : "排序：按时间（点一下切数量）",
 					icon: this.sortMode === "count" ? "hash" : "clock",
@@ -1760,7 +1815,7 @@ export class TagTreeView extends ItemView {
 				fileWrap.style.display = isCollapsed ? "none" : "";
 				// 「本标签直接」分组头：展开后第一个子项，代表属于该标签本身的文件。
 				// 始终显示（无论有无子标签），并标注数量，避免"直接归属文件在哪看"的困惑。
-				const grp = fileWrap.createDiv({ cls: "vc-tag-group-head" });
+				const grp = fileWrap.createDiv({ cls: "vc-tag-group-head fl-group" });
 				grp.createSpan({ cls: "vc-tag-group-label", text: "本标签直接" });
 				grp.createSpan({
 					cls: "vc-tag-group-count",
@@ -1943,7 +1998,7 @@ export class TagTreeView extends ItemView {
 		}
 		for (const f of sorted) {
 			if (filter && !f.basename.toLowerCase().includes(filter)) continue;
-			const row = wrap.createDiv({ cls: "vc-tag-row vc-tag-file" });
+			const row = wrap.createDiv({ cls: "vc-tag-row vc-tag-file fl-row fl-row--lg" });
 			// 去掉四边彩框：仅留左侧细缩进标记（中性）+ 底部淡分隔线，
 			// 文件/标签层级靠间距与缩进区分，避免彩虹糖罐。
 

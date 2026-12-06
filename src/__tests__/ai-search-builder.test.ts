@@ -482,9 +482,10 @@ describe("搜索历史管理（置顶 / 删除 / 清空）", () => {
 		const { view, container } = await openView({ searchHistory: [{ text: "甲" }, { text: "乙" }] });
 		view.renderEmptyState();
 		(byText(container, "甲").querySelector(".vc-search-hist-pin") as HTMLElement).click();
-		expect(histOf(container)[0].textContent).toContain("📌 甲");
+		// 2026-11-30：置顶标记改由 .is-pinned class 表达（emoji 前缀已移除）。
+		expect(histOf(container)[0].classList.contains("is-pinned")).toBe(true);
 		(byText(container, "甲").querySelector(".vc-search-hist-pin") as HTMLElement).click();
-		expect(histOf(container)[0].textContent).not.toContain("📌");
+		expect(histOf(container)[0].classList.contains("is-pinned")).toBe(false);
 	});
 
 	it("删除单条", async () => {

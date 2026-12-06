@@ -1,5 +1,6 @@
 // 视图类型常量集中导出：供命令注册等处引用，避免直接 import 各 view 类造成的不确定性依赖。
 // 这些常量与 views/registry.ts 中的注册一一对应。
+export { HOME_VIEW_TYPE } from "./home/home-view";
 export { PANEL_VIEW_TYPE } from "./changelog-panel-view";
 export { DASHBOARD_VIEW_TYPE } from "./changelog-dashboard-view";
 export { EXPLORER_VIEW_TYPE } from "./changelog-explorer-view";

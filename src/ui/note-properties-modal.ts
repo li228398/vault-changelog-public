@@ -2,7 +2,7 @@
 // 编辑插件维护的三个 frontmatter 字段：阅读状态 / 评分 / 阅读进度。
 // 使用 Obsidian processFrontMatter 安全 API 写入，只改约定字段。
 
-import { App, Modal, Notice, TFile } from "obsidian";
+import { App, Notice, TFile, setIcon } from "obsidian";
 import {
 	getReadingStatus,
 	getReadingDates,
@@ -13,6 +13,7 @@ import {
 	type ReadingStatus,
 	type ReadingPriority,
 } from "../reading-status";
+import { ModalShell } from "./modal-shell";
 
 /** 评分范围 0–6（0 表示未评分，用于标记"超级核心"等 6 分制） */
 const RATING_MIN = 0;
@@ -21,7 +22,7 @@ const RATING_MAX = 6;
 /** 阅读进度选项（中文档） */
 const PROGRESS_OPTIONS = ["刚开始读", "在读过半", "将要读完"];
 
-export class NotePropertiesModal extends Modal {
+export class NotePropertiesModal extends ModalShell {
 	private file: TFile;
 	private currentStatus: ReadingStatus;
 	private currentRating: number;
@@ -55,37 +56,26 @@ export class NotePropertiesModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.empty();
+		// P7（2026-12-05）：收进外壳。原来自带 h3 标题条 + 手写 footer，属于"标题栏两套 / 底栏两套"
+		// 两条共性问题；四张字段卡保留（这套卡片是它自己的信息组织，视觉已成立），只把
+		// 卡片头部的「左侧 4px 装饰竖线」换成内侧顶部收边（全站口径禁用左侧竖线）。
+		// 标题 = 文件名（单行省略，全名进 tooltip），所在文件夹下沉到正文第一行 —— 标题不再重复路径。
+		const body = this.buildShell(this.file.basename, "sliders-horizontal", { size: "md" });
 		this.modalEl.addClass("vc-np-modal");
-		contentEl.addClass("vc-note-props-modal");
-		// 根容器：左对齐、整宽。
-		// 2026-11-06 修"很怪"：原来这里强制 `align-items:center` + `text-align:center`，
-		// 标题、字段标签、内容全被居中，长文件名还折成两行，卡片标题条也跑到中间。
-		contentEl.style.cssText +=
-			";display:flex !important;flex-direction:column !important;align-items:stretch !important;text-align:left !important;";
+		body.addClass("vc-note-props-modal");
 
-		// 标题条（左对齐；标题单行省略，完整名放 title）
-		const header = contentEl.createDiv({ cls: "vc-np-header" });
-		header.style.cssText +=
-			";display:flex !important;flex-direction:column !important;align-items:flex-start !important;text-align:left !important;";
-		const titleEl = header.createEl("h3", { text: this.file.basename });
-		titleEl.setAttribute("title", this.file.basename);
-		// 第二行只显示所在文件夹：文件名已经在标题上，再重复完整路径没有信息量
 		const folder = this.file.parent?.path ?? "";
-		const pathEl = header.createEl("div", {
-			cls: "vc-np-path",
-			text: folder && folder !== "/" ? folder : "库根",
-		});
-		pathEl.setAttribute("title", this.file.path);
+		const pathLine = body.createDiv({ cls: "vc-np-path" });
+		pathLine.textContent = folder && folder !== "/" ? folder : "库根";
+		pathLine.setAttribute("title", this.file.path);
 
 		// 独立卡片式表单：每个字段一张精致小卡片
-		const panel = contentEl.createDiv({ cls: "vc-np-panel" });
+		const panel = body.createDiv({ cls: "vc-np-panel" });
 		panel.style.cssText +=
 			";display:flex !important;flex-direction:column !important;align-items:stretch !important;gap:16px !important;width:100% !important;";
 
 		// ── 卡片一：阅读状态 ──
-		this.buildCard(panel, "📖", "阅读状态", (body) => {
+		this.buildCard(panel, "book-open", "阅读状态", (body) => {
 			const group = body.createDiv({ cls: "vc-np-btn-row" });
 			for (const s of READING_STATUSES) {
 				const btn = group.createEl("button", {
@@ -104,7 +94,7 @@ export class NotePropertiesModal extends Modal {
 		});
 
 		// ── 卡片二：评分（数字 0–6） ──
-		this.buildCard(panel, "⭐", "评分", (body) => {
+		this.buildCard(panel, "star", "评分", (body) => {
 			const digits = body.createDiv({ cls: "vc-np-digits" });
 			const sync = (val: number) => {
 				this.currentRating = val;
@@ -127,7 +117,7 @@ export class NotePropertiesModal extends Modal {
 		});
 
 		// ── 卡片三：阅读进度 ──
-		this.buildCard(panel, "📌", "阅读进度", (body) => {
+		this.buildCard(panel, "pin", "阅读进度", (body) => {
 			const group = body.createDiv({ cls: "vc-np-btn-row" });
 			for (const p of PROGRESS_OPTIONS) {
 				const active = this.currentProgress === p;
@@ -149,7 +139,7 @@ export class NotePropertiesModal extends Modal {
 		});
 
 		// ── 卡片四：阅读周期（计划日期手动 + 开始/已读日期只读 + 效率分） ──
-		this.buildCard(panel, "📅", "阅读周期", (body) => {
+		this.buildCard(panel, "calendar-days", "阅读周期", (body) => {
 			const fm0 = (this.app.metadataCache.getFileCache(this.file)?.frontmatter ?? {}) as Record<string, unknown>;
 			const dates = getReadingDates(fm0);
 
@@ -196,22 +186,15 @@ export class NotePropertiesModal extends Modal {
 			summary.textContent = this.buildCycleSummary(dates);
 		});
 
-		// 底部操作栏
-		const footer = contentEl.createDiv({ cls: "vc-np-footer" });
-		const cancelBtn = footer.createEl("button", {
-			cls: "vc-np-cancel",
-			text: "取消",
-		});
+		// 底部操作栏（外壳底栏）
+		const cancelBtn = this.footEl.createEl("button", { cls: "vc-np-cancel", text: "取消" });
 		cancelBtn.onclick = () => this.close();
 
-		const saveBtn = footer.createEl("button", {
-			cls: "mod-cta vc-np-save",
-			text: "保存属性",
-		});
+		const saveBtn = this.footEl.createEl("button", { cls: "mod-cta vc-np-save", text: "保存属性" });
 		saveBtn.onclick = () => void this.save();
 
 		// 兜底：对所有 vc-np 子容器注入基线样式（JS 内联最高优先级，绕开主题压制）
-		this.applyBaseStyles(contentEl);
+		this.applyBaseStyles(body);
 	}
 
 	/**
@@ -265,13 +248,14 @@ export class NotePropertiesModal extends Modal {
 					el.style.setProperty("overflow", "hidden");
 					el.style.setProperty("box-shadow", "0 2px 5px rgba(0,0,0,.08), inset 0 1px 0 color-mix(in srgb, var(--background-modifier-border) 50%, transparent)", "important");
 				}
-				// 反色标题条：深一阶背景 + 醒目左边色
+				// 反色标题条：深一阶背景 + 内侧顶部收边（全站禁用左侧装饰竖线）
 				if (cls.contains("vc-np-card-head")) {
 					el.style.setProperty("gap", "8px");
 					el.style.setProperty("padding", "10px 14px");
 					el.style.setProperty("background", "var(--background-secondary)", "important");
 					el.style.setProperty("border-bottom", "1px solid color-mix(in srgb, var(--background-modifier-border) 70%, var(--text-muted) 30%)", "important");
-					el.style.setProperty("border-left", "4px solid var(--vc-moss)", "important");
+					el.style.setProperty("border-left", "none", "important");
+					el.style.setProperty("box-shadow", "inset 0 2px 0 color-mix(in srgb, var(--vc-moss) 55%, transparent)", "important");
 				}
 				// 卡片内容区 padding
 				if (cls.contains("vc-np-card-body")) {
@@ -446,7 +430,9 @@ export class NotePropertiesModal extends Modal {
 		// 卡片标题条：贴在左上角（原来居中 → 截图里"绿条+标签"飘在卡片中间）
 		head.style.cssText +=
 			";display:flex !important;align-items:center !important;justify-content:flex-start !important;gap:8px !important;text-align:left !important;";
-		head.createSpan({ cls: "vc-np-card-icon", text: icon });
+		head.createSpan({ cls: "vc-np-card-icon" });
+		const icoEl = head.querySelector<HTMLElement>(".vc-np-card-icon");
+		if (icoEl) setIcon(icoEl, icon);
 		head.createSpan({ cls: "vc-np-card-title", text: title });
 		const body = card.createDiv({ cls: "vc-np-card-body" });
 		body.style.cssText +=

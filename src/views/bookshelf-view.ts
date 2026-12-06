@@ -3,6 +3,7 @@ import type VaultChangelog from "../main";
 import { logError } from "../ui/error-log-panel";
 import { buildCard } from "../ui/components";
 import { buildEmptyState } from "../ui/empty-state";
+import { iconBtn, ICON_EXPAND_ALL, ICON_COLLAPSE_ALL } from "../ui/icon-button";
 import { showActionToast, hideActionToast } from "../ui/action-toast";
 import { FileHistoryModal } from "../ui/file-history-modal";
 import {
@@ -17,6 +18,7 @@ import {
 	READING_PRIORITY_FIELD,
 } from "../reading-status";
 import { WORD_BUCKETS } from "../ui/word-range-dist";
+import { readBlockFileSet } from "../ui/hub-overview";
 import { ErrorLogPanel } from "../ui/error-log-panel";
 import {
 	PlanModal,
@@ -119,6 +121,12 @@ export class BookshelfView extends ItemView {
 	plugin: VaultChangelog;
 	private unsub: (() => void) | null = null;
 	private readFilter: ReadFilter = "all";
+
+	/** 有块 / 无块筛选（P1-2，2026-12-05）：all 不过滤；has 只看有高亮块；none 只看没块。 */
+	private blockFilter: "all" | "has" | "none" = "all";
+
+	/** 本次渲染的高亮块文件集合；null = 高亮块插件未装（此时不显示有块筛选，也不把所有人判成无块）。 */
+	private blockFileSet: Set<string> | null = null;
 	private searchText = "";
 	private tagFilter: string | null = null;
 	// 文件夹内的二级分组维度（文件夹是骨架，维度是书架内的细分方式）。
@@ -171,6 +179,16 @@ export class BookshelfView extends ItemView {
 	private searchTimer: number | null = null;
 	/** 视图关闭标志：防止 onClose 后异步回调（搜索/热门卡/书卡摘录）仍写入已卸载 DOM。 */
 	private closed = false;
+
+	/**
+	 * 带条件打开书架（P1-2，2026-12-05）：首页「未读有块」下钻用。
+	 * 只预设筛选、不改数据；插件没装时 blockFilter 会在渲染时按「不命中」处理。
+	 */
+	applyFilterPreset(p: { read?: "all" | "未读" | "在读" | "已读" | "优先"; hasBlock?: boolean }): void {
+		if (p.read) this.readFilter = p.read;
+		if (typeof p.hasBlock === "boolean") this.blockFilter = p.hasBlock ? "has" : "none";
+		void this.render();
+	}
 
 	constructor(leaf: WorkspaceLeaf, plugin: VaultChangelog) {
 		super(leaf);
@@ -360,6 +378,8 @@ export class BookshelfView extends ItemView {
 		const root = this.containerEl.children[1] as HTMLElement;
 		root.empty();
 		root.addClass("vc-bookshelf-root");
+		// 有块 / 无块筛选的数据源：一次性取高亮块文件集合，本轮渲染内所有筛选共用（P1-2）
+		this.blockFileSet = readBlockFileSet(this.app);
 		// 笔记整理：直接读全库 markdown 笔记（不依赖变动索引）。
 		const allFiles = this.app.vault.getMarkdownFiles();
 		// 书架范围：按设置的 include/exclude 裁剪，书架与全部统计共用同一份范围。
@@ -469,6 +489,7 @@ export class BookshelfView extends ItemView {
 		]);
 		const filterActive =
 			this.readFilter !== "all" ||
+			this.blockFilter !== "all" ||
 			!!this.tagFilter ||
 			this.filters.wordRange !== "all" ||
 			!!this.searchText;
@@ -558,7 +579,16 @@ export class BookshelfView extends ItemView {
 		const mkModeBtn = (mode: "shelf" | "stream", icon: string, label: string) => {
 			const b = document.createElement("button");
 			b.className = "vc-bs-mode-btn" + (this.shelfMode === mode ? " is-active" : "");
-			b.textContent = `${icon} ${label}`;
+			// 2026-12-05 V6a：原有实现把 emoji 拼进 textContent（📚/🌊），改成线性图标 + 文字标签。
+			// 图标单独一层 span，切换态只加 is-active，不动 DOM 结构，避免 setIcon 吞文字（V4 血案）。
+			const ic = document.createElement("span");
+			ic.className = "vc-bs-mode-ico";
+			setIcon(ic, icon);
+			const tx = document.createElement("span");
+			tx.className = "vc-bs-mode-label";
+			tx.textContent = label;
+			b.append(ic, tx);
+			b.setAttribute("aria-label", label);
 			b.title =
 				mode === "shelf"
 					? "四层书架：按阅读状态浏览"
@@ -578,8 +608,8 @@ export class BookshelfView extends ItemView {
 			});
 			return b;
 		};
-		modeRow.appendChild(mkModeBtn("shelf", "📚", "书架"));
-		modeRow.appendChild(mkModeBtn("stream", "🌊", "已读事件流"));
+		modeRow.appendChild(mkModeBtn("shelf", "library", "书架"));
+		modeRow.appendChild(mkModeBtn("stream", "waves", "已读事件流"));
 		wrap.appendChild(modeRow);
 
 		// 第一行：搜索框 + 阅读状态 chips（紧凑一行）
@@ -630,6 +660,27 @@ export class BookshelfView extends ItemView {
 				this.refresh();
 			});
 			chips.appendChild(chip);
+		}
+		// 有块 / 无块（P1-2）：只在装了高亮块插件时出现；再点一次回到「全部」
+		if (this.blockFileSet) {
+			const withBlock = [...layer.unread, ...layer.reading, ...layer.read].filter((b) =>
+				this.blockFileSet!.has(b.file.path),
+			).length;
+			const blockChips: Array<["has" | "none", string]> = [
+				["has", `有块 ${withBlock}`],
+				["none", `无块 ${layer.unread.length + layer.reading.length + layer.read.length - withBlock}`],
+			];
+			for (const [key, label] of blockChips) {
+				const chip = document.createElement("button");
+				chip.className = "vc-bs-chip" + (this.blockFilter === key ? " is-active" : "");
+				chip.textContent = label;
+				chip.title = key === "has" ? "只看划过高亮块的笔记" : "只看还没有高亮块的笔记";
+				chip.addEventListener("click", () => {
+					this.blockFilter = this.blockFilter === key ? "all" : key;
+					this.refresh();
+				});
+				chips.appendChild(chip);
+			}
 		}
 		row1.appendChild(chips);
 
@@ -750,7 +801,7 @@ export class BookshelfView extends ItemView {
 		tagBlock.className = "vc-card vc-bs-filter-card vc-bs-filter-block";
 		const tagHead = document.createElement("div");
 		tagHead.className = "vc-bs-filter-head";
-		tagHead.textContent = "🏷️ 标签筛选";
+		tagHead.textContent = "标签筛选";
 		tagBlock.appendChild(tagHead);
 		// 若已选标签，row2 内是 clear 按钮，直接放；否则放嵌套标签树
 		if (!this.tagFilter && row2.querySelector(".vc-bs-tagtree")) {
@@ -767,7 +818,7 @@ export class BookshelfView extends ItemView {
 		wordBlock.className = "vc-card vc-bs-filter-card vc-bs-filter-block";
 		const wordHead = document.createElement("div");
 		wordHead.className = "vc-bs-filter-head";
-		wordHead.textContent = "📏 字数区间";
+		wordHead.textContent = "字数区间";
 		wordBlock.appendChild(wordHead);
 		const wordChips = document.createElement("div");
 		wordChips.className = "vc-bs-word-chips";
@@ -788,7 +839,7 @@ export class BookshelfView extends ItemView {
 		groupBlock.className = "vc-card vc-bs-filter-card vc-bs-filter-block";
 		const groupHead = document.createElement("div");
 		groupHead.className = "vc-bs-filter-head";
-		groupHead.textContent = "📚 书架内分组";
+		groupHead.textContent = "书架内分组";
 		groupBlock.appendChild(groupHead);
 		const groups = document.createElement("div");
 		groups.className = "vc-bs-groups";
@@ -821,7 +872,7 @@ export class BookshelfView extends ItemView {
 		splitBlock.className = "vc-card vc-bs-filter-card vc-bs-filter-block";
 		const splitHead = document.createElement("div");
 		splitHead.className = "vc-bs-filter-head";
-		splitHead.textContent = "📖 在读展示";
+		splitHead.textContent = "在读展示";
 		splitBlock.appendChild(splitHead);
 		const splitBtns = document.createElement("div");
 		splitBtns.className = "vc-bs-groups";
@@ -847,7 +898,7 @@ export class BookshelfView extends ItemView {
 		resetBlock.className = "vc-card vc-bs-filter-card vc-bs-filter-block";
 		const resetHead = document.createElement("div");
 		resetHead.className = "vc-bs-filter-head";
-		resetHead.textContent = "🧹 重置";
+		resetHead.textContent = "重置";
 		resetBlock.appendChild(resetHead);
 		const clearAll = document.createElement("button");
 		clearAll.className = "vc-bs-clear-all";
@@ -1015,7 +1066,7 @@ export class BookshelfView extends ItemView {
 		content.appendChild(barWrap);
 		const pctText = document.createElement("div");
 		pctText.className = "vc-bs-plan-pct";
-		pctText.textContent = `${stats.done}/${active.targetCount} 本（${stats.progressPct.toFixed(0)}%${stats.overDone ? " · 已超额 ✅" : ""}）`;
+		pctText.textContent = `${stats.done}/${active.targetCount} 本（${stats.progressPct.toFixed(0)}%${stats.overDone ? " · 已超额" : ""}）`;
 		content.appendChild(pctText);
 		// 已完成日均（已读速度参考）：done ÷ 已用天数
 		const eff = document.createElement("div");
@@ -1032,19 +1083,19 @@ export class BookshelfView extends ItemView {
 		tip.className = "vc-bs-plan-tip";
 		if (stats.valid && !stats.overDone && stats.needPerDay > 0) {
 			tip.append(
-				"📊 每天需要整理 ",
+				"每天需要整理 ",
 				createEl("b", { text: String(stats.needPerDay) }),
 				" 本",
 			);
 			if (stats.todayChecked) {
-				tip.append(" · 今日已打卡 🔥");
+				tip.append(" · 今日已打卡");
 			} else if (stats.todayNeedMore > 0) {
 				tip.append(" · 今日还需 ", createEl("b", { text: String(stats.todayNeedMore) }), " 本");
 			} else {
-				tip.append(" · 今日进度已达标 ✅");
+				tip.append(" · 今日进度已达标");
 			}
 		} else if (stats.overDone) {
-			tip.textContent = `🎉 目标已达成，继续保持节奏！`;
+			tip.textContent = `目标已达成，继续保持节奏。`;
 		} else if (!stats.valid) {
 			tip.textContent = `请编辑计划，设置有效的截止日期和目标数量。`;
 		}
@@ -1076,9 +1127,10 @@ export class BookshelfView extends ItemView {
 		const streakEl = document.createElement("div");
 		streakEl.className = "vc-bs-plan-streak";
 		if (stats.streak > 0) {
-			streakEl.append("🔥 连续打卡 ", createEl("b", { text: String(stats.streak) }), " 天");
+			streakEl.append("连续打卡 ", createEl("b", { text: String(stats.streak) }), " 天");
 		} else if (stats.broken > 0) {
-			streakEl.append("💤 连续中断 ", createEl("b", { text: String(stats.broken) }), " 天");
+			// S3：中性词「断签」，不用睡觉 emoji 把状态语气带进数据
+			streakEl.append("断签 ", createEl("b", { text: String(stats.broken) }), " 天");
 		} else {
 			streakEl.textContent = "";
 		}
@@ -1108,15 +1160,24 @@ export class BookshelfView extends ItemView {
 		newBtn.addEventListener("click", () =>
 			new PlanModal(this.app, this.plugin, readLen).open(),
 		);
-		const editBtn = document.createElement("button");
+		const mkActionIcon = (btn: HTMLButtonElement, icon: string, label: string) => {
+			const ic = document.createElement("span");
+			ic.className = "vc-card-action-ico";
+			setIcon(ic, icon);
+			const tx = document.createElement("span");
+			tx.className = "vc-card-action-label";
+			tx.textContent = label;
+			btn.append(ic, tx);
+			btn.setAttribute("aria-label", label);
+		};const editBtn = document.createElement("button");
 		editBtn.className = "vc-card-action-btn";
-		editBtn.textContent = "✏️ 编辑";
+		mkActionIcon(editBtn, "pencil", "编辑");
 		editBtn.addEventListener("click", () =>
 			new PlanModal(this.app, this.plugin, readLen, active).open(),
 		);
 		const delBtn = document.createElement("button");
 		delBtn.className = "vc-card-action-btn danger";
-		delBtn.textContent = "🗑️ 删除";
+		mkActionIcon(delBtn, "trash-2", "删除");
 		delBtn.addEventListener("click", () => {
 			if (window.confirm(`确定删除计划「${active.name}」？打卡记录将一并清除。`)) {
 				void deletePlan(this.plugin, active.id).then(() => this.refresh());
@@ -1124,7 +1185,7 @@ export class BookshelfView extends ItemView {
 		});
 
 		const card = buildCard({
-			icon: "📋",
+			icon: "clipboard",
 			title: "整理计划 · " + active.name,
 			content,
 			actions: [newBtn, editBtn, delBtn],
@@ -1142,7 +1203,7 @@ export class BookshelfView extends ItemView {
 		const body = document.createElement("div");
 		body.className = "vc-bs-libnote-body";
 		body.textContent =
-			"📚 书架是全 vault 笔记的图书馆视图：未读 / 在读（借阅中）/ 已读 / 绝版四态并置，与「仓库变动」追踪的是同一批文件——变动区看它们的变化史，这里看它们的借阅与整理。";
+			"书架是全 vault 笔记的图书馆视图：未读 / 在读（借阅中）/ 已读 / 绝版四态并置，与「仓库变动」追踪的是同一批文件——变动区看它们的变化史，这里看它们的借阅与整理。";
 		const apply = () => {
 			toggle.textContent = (this.libNoteOpen ? "▾ " : "▸ ") + "书架说明";
 			body.style.display = this.libNoteOpen ? "" : "none";
@@ -1374,7 +1435,7 @@ export class BookshelfView extends ItemView {
 		// 跳笔记是「离开本视图去读正文」——两件事意图不同，混在一个手势里会互相误伤。
 		const parts: string[] = [];
 		const seg = path.split("/");
-		parts.push("📍 " + (seg.length > 1 ? seg[0] : "仓库根目录"));
+		parts.push((seg.length > 1 ? seg[0] : "仓库根目录"));
 		parts.push(`${formatWordCount(item.words)} 字`);
 		const d = item.dates;
 		if (d.start && d.done) {
@@ -1414,7 +1475,7 @@ export class BookshelfView extends ItemView {
 			const st = all[path];
 			if (st && st.secs > 0) {
 				readSpan.textContent =
-					`📖 读了 ${fmtDuration(st.secs)}` +
+					`读了 ${fmtDuration(st.secs)}` +
 					(st.lastTs ? ` · 最后 ${dateKey(new Date(st.lastTs))}` : "");
 				readSpan.classList.add("is-on");
 			}
@@ -1540,7 +1601,7 @@ export class BookshelfView extends ItemView {
 		head.createSpan({
 			cls: "vc-bs-dailybar-val",
 			text: done
-				? `${today} / ${goal} 篇 · 已达标 ✅`
+				? `${today} / ${goal} 篇 · 已达标`
 				: `${today} / ${goal} 篇 · 还差 ${goal - today} 篇`,
 		});
 
@@ -1610,7 +1671,7 @@ export class BookshelfView extends ItemView {
 		// 不再在此重复泛泛的套话（否则用户看完一堆统计卡还是不知道先干哪件）。
 
 		const card = buildCard({
-			icon: "📊",
+			icon: "bar-chart-3",
 			title: "整理概览",
 			cls: "vc-bs-topdash-card",
 			content,
@@ -1816,7 +1877,7 @@ export class BookshelfView extends ItemView {
 		if (!steps.length) {
 			content.createDiv({
 				cls: "vc-bs-next-empty",
-				text: "✅ 当前没有要紧事——仓库状态清爽，享受阅读吧。",
+				text: "当前没有要紧事——仓库状态清爽，享受阅读吧。",
 			});
 		} else {
 			for (const s of steps.slice(0, 4)) {
@@ -1825,7 +1886,7 @@ export class BookshelfView extends ItemView {
 					"vc-bs-next-step vc-bs-next-" + s.tone + (s.run ? " is-clickable" : "");
 				const ic = document.createElement("span");
 				ic.className = "vc-bs-next-icon";
-				ic.textContent = s.icon;
+				setIcon(ic, s.icon);
 				const tx = document.createElement("span");
 				tx.className = "vc-bs-next-text";
 				tx.textContent = s.text;
@@ -1909,10 +1970,7 @@ export class BookshelfView extends ItemView {
 		content.appendChild(head);
 
 		if (items.length === 0) {
-			content.createDiv({
-				cls: "vc-bs-empty",
-				text: "暂无「优先」标记的待读笔记。在书卡上标记优先级，会进入此队列。",
-			});
+			content.appendChild(buildEmptyState({ compact: true, icon: "list-ordered", text: "暂无优先待读", sub: "在书卡上标记「优先」，就会进入这条队列。" }));
 		} else {
 			const list = document.createElement("div");
 			list.className = "vc-bs-queue-list";
@@ -2042,10 +2100,7 @@ export class BookshelfView extends ItemView {
 		const top = events.slice(0, N);
 
 		if (top.length === 0) {
-			content.createDiv({
-				cls: "vc-bs-empty",
-				text: "还没有借阅/归还记录。开始阅读并标记状态后，这里会显示时间线。",
-			});
+			content.appendChild(buildEmptyState({ compact: true, icon: "history", text: "还没有借阅记录", sub: "标记「在读 / 已读」后，这里会显示时间线。" }));
 			return;
 		}
 
@@ -2135,10 +2190,7 @@ export class BookshelfView extends ItemView {
 
 				content.empty();
 				if (top.length === 0) {
-					content.createDiv({
-						cls: "vc-bs-empty",
-						text: "暂无版本记录。编辑笔记后，这里会按编辑次数展示高频笔记。",
-					});
+					content.appendChild(buildEmptyState({ compact: true, icon: "file-clock", text: "暂无版本记录", sub: "编辑笔记后，这里会按编辑次数展示高频笔记。" }));
 					return;
 				}
 				const list = document.createElement("div");
@@ -2167,10 +2219,7 @@ export class BookshelfView extends ItemView {
 				content.appendChild(list);
 			} catch {
 				content.empty();
-				content.createDiv({
-					cls: "vc-bs-empty",
-					text: "高频访问榜加载失败（快照索引读取异常）。",
-				});
+				content.appendChild(buildEmptyState({ compact: true, icon: "triangle-alert", text: "高频访问榜加载失败", sub: "快照索引读取异常，稍后会自动重试。" }));
 			}
 		})();
 
@@ -2259,7 +2308,7 @@ export class BookshelfView extends ItemView {
 				text:
 					remain > 0
 						? `水位 ${pct(read)}% · 还剩 ${remain} 篇待整理`
-						: "水位已满 · 全部整理完成 🎉",
+						: "水位已满 · 全部整理完成",
 			});
 		}
 
@@ -2291,10 +2340,7 @@ export class BookshelfView extends ItemView {
 		const nonEmpty = months.filter((m) => m.count > 0);
 
 		if (nonEmpty.length === 0) {
-			content.createDiv({
-				cls: "vc-bs-empty",
-				text: "还没有「已读」笔记，标记已读后这里会按月统计。",
-			});
+			content.appendChild(buildEmptyState({ compact: true, icon: "calendar-x", text: "还没有已读笔记", sub: "标记已读后，这里会按月统计。" }));
 			return this.makeCollapsible(
 				buildCard({ icon: "calendar", title: "每月已读", cls: "vc-bs-monthly-card", content }),
 				cardKey,
@@ -2415,7 +2461,7 @@ export class BookshelfView extends ItemView {
 		content.className = "vc-bs-layer-body";
 
 		if (filtered.length === 0) {
-			content.createDiv({ cls: "vc-bs-empty", text: "这层书架还空着" });
+			content.appendChild(buildEmptyState({ compact: true, icon: "layers", text: "这层书架还空着", sub: "换个筛选条件，或把笔记标成这个状态。" }));
 		} else {
 			// 按文件夹层级分组（保持真实目录树结构，不拍平）。
 			const tree = buildFolderTree(filtered);
@@ -2454,31 +2500,21 @@ export class BookshelfView extends ItemView {
 			}
 			// 展开/折叠全部：统一切换本层所有文件夹 body 的 is-collapsed
 			if (filtered.length > 0) {
-				const toggleAll = document.createElement("button");
-				toggleAll.className = "vc-bs-toggle-all";
-				toggleAll.textContent = "折叠全部";
-				toggleAll.title = "展开或折叠本层所有文件夹";
-				toggleAll.onclick = () => {
-					const bodies = Array.from(
-						content.querySelectorAll(".vc-bs-folder-body"),
-					) as HTMLElement[];
-					// 判断当前是否全展开：只要有一个未折叠即视为展开态
-					const anyExpanded = bodies.some(
-						(b) => !b.classList.contains("is-collapsed"),
-					);
-					const targetCollapsed = anyExpanded; // 展开态→折叠，否则→展开
-					for (const b of bodies) {
-						b.classList.toggle("is-collapsed", targetCollapsed);
-					}
-					// 同步所有文件夹头箭头
-					content
-						.querySelectorAll(".vc-bs-folder-toggle")
-						.forEach((t) => {
-							(t as HTMLElement).textContent = targetCollapsed ? "▶" : "▼";
-						});
-					toggleAll.textContent = targetCollapsed ? "展开全部" : "折叠全部";
+								// 2026-12-05：文字「折叠全部」→ 两颗固定语义图标钮（本层批量展开/折叠）。
+				// 与头部卡的收起箭头无关：这里管的是本层所有文件夹 body；没意义的那颗置灰。
+				const bodies = Array.from(content.querySelectorAll(".vc-bs-folder-body")) as HTMLElement[];
+				const canExpand = bodies.some((b) => b.classList.contains("is-collapsed"));
+				const canCollapse = bodies.some((b) => !b.classList.contains("is-collapsed"));
+				const applyAll = (collapsed: boolean) => {
+					for (const b of bodies) b.classList.toggle("is-collapsed", collapsed);
+					content.querySelectorAll(".vc-bs-folder-toggle").forEach((t) => {
+						(t as HTMLElement).textContent = collapsed ? "▶" : "▼";
+					});
 				};
-				cardHead.appendChild(toggleAll);
+				const bExpand = iconBtn(cardHead, ICON_EXPAND_ALL, "展开本层所有文件夹", "vc-bs-toggle-all", () => applyAll(false));
+				bExpand.disabled = !canExpand;
+				const bCollapse = iconBtn(cardHead, ICON_COLLAPSE_ALL, "折叠本层所有文件夹", "vc-bs-toggle-all-collapse", () => applyAll(true));
+				bCollapse.disabled = !canCollapse;
 			}
 		}
 
@@ -2553,6 +2589,7 @@ export class BookshelfView extends ItemView {
 		this.groupBy = "none";
 		this.searchText = "";
 		this.readFilter = "all";
+		this.blockFilter = "all";
 		const sb = this.containerEl.querySelector(".vc-bs-search") as HTMLInputElement | null;
 		if (sb) sb.value = "";
 		this.refresh();
@@ -2628,7 +2665,7 @@ export class BookshelfView extends ItemView {
 			name.className = "vc-bs-folder-name";
 			// 顶层真实路径（去掉占位前缀，展示 vault 实际目录结构）；保留 title 显示完整路径。
 			const displayName = node.name === "📁 仓库根目录"
-				? "📁 仓库根目录（散落笔记）"
+				? "仓库根目录（散落笔记）"
 				: node.name;
 			name.textContent = displayName;
 			name.title = node.name === "📁 仓库根目录"
@@ -2778,7 +2815,7 @@ export class BookshelfView extends ItemView {
 		})();
 		const loc = document.createElement("div");
 		loc.className = "vc-book-loc";
-		loc.textContent = "📍 " + topFolder;
+		loc.textContent = topFolder;
 		loc.title = "所属知识域：" + topFolder + "\n完整路径：" + path;
 		row.appendChild(loc);
 
@@ -2887,7 +2924,7 @@ export class BookshelfView extends ItemView {
 		const m = (s?: string) => (s ? s.slice(5) : "");
 		if (item.status === "已读") {
 			if (!d.done) return "";
-			return `✅ ${m(d.done)} 读完`;
+			return `${m(d.done)} 读完`;
 		}
 		if (item.status === "在读") {
 			if (item.overdue && d.plan) {
@@ -2901,7 +2938,7 @@ export class BookshelfView extends ItemView {
 				);
 				return `⚠ 逾期 ${diff} 天（计划 ${m(d.plan)}）`;
 			}
-			if (d.plan) return `📅 计划 ${m(d.plan)}`;
+			if (d.plan) return `计划 ${m(d.plan)}`;
 			return "";
 		}
 		return "";
@@ -2981,22 +3018,17 @@ export class BookshelfView extends ItemView {
 		return wrap;
 	}
 
-	private bookBtn(label: string, onClick: () => void): HTMLButtonElement {
-		const b = document.createElement("button");
-		b.className = "vc-book-btn";
-		b.textContent = label;
-		b.addEventListener("click", (e) => {
-			e.stopPropagation();
-			onClick();
-		});
-		return b;
-	}
-
 	private matchFilter(b: BookItem): boolean {
 		if (this.readFilter === "优先") {
 			if (b.dates.priority !== "优先") return false;
 		} else if (this.readFilter !== "all" && b.status !== this.readFilter) {
 			return false;
+		}
+		// 有块 / 无块（P1-2）：插件没装时这项不会出现；万一被预设打开，按「不命中」处理而不是全放行
+		if (this.blockFilter !== "all") {
+			if (!this.blockFileSet) return false;
+			const has = this.blockFileSet.has(b.file.path);
+			if (this.blockFilter === "has" ? !has : has) return false;
 		}
 		if (this.tagFilter) {
 			const t = this.tagFilter;

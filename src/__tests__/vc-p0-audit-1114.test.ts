@@ -24,9 +24,11 @@ describe("P0-2 模态只留一个滚动体", () => {
 	});
 
 	it("批量阅读状态模态外层关滚动", () => {
-		expect(read("ui/batch-reading-status-modal.ts")).toContain(
-			'contentEl.style.setProperty("overflow", "hidden")',
-		);
+		// 2026-12-05 P3：该模态已收进 ModalShell，唯一滚动体（外层 overflow:hidden +
+		// body overflow-y:auto）由外壳统一负责，不再自己搭壳。这里改为断言它确实走外壳。
+		const src = read("ui/batch-reading-status-modal.ts");
+		expect(src).toContain("extends ModalShell");
+		expect(src).not.toContain('contentEl.style.setProperty("padding", "0")');
 	});
 });
 

@@ -374,7 +374,8 @@ export class TaskCenterView extends ItemView {
 		return TASK_CENTER_VIEW_TYPE;
 	}
 	getDisplayText(): string {
-		return "任务中心";
+		// VC-R9：升级为「全局中枢」主标签页（view type / id 不变，只改显示名）
+		return "全局中枢";
 	}
 	getIcon(): string {
 		return "check-square";

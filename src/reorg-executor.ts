@@ -100,8 +100,30 @@ export async function executeReorg(
 	}
 
 	// 2) 幂等追加链接
+	//    2026-12-06（B-3）：原来任一处写入失败就直接 throw，但**前面已经写进去的几个文件不会退回来**，
+	//    而 UI 层还提示「未改动文件」——用户以为一切照旧，实际半个簇已经被追加了链接。
+	//    这里加事务式回滚：记住每个被改文件的原文，失败时倒序写回；回滚也失败的单个文件
+	//    点名记日志（_重组备份/ 里还有原件）。不引入 journal 文件，因此不需要额外磁盘。
 	const appended: string[] = [];
+	const written: Array<{ path: string; original: string }> = [];
 	const adapter = app.vault.adapter;
+	const rollback = async (): Promise<number> => {
+		let restored = 0;
+		for (let i = written.length - 1; i >= 0; i--) {
+			const w = written[i];
+			try {
+				await adapter.write(w.path, w.original);
+				restored++;
+			} catch (e) {
+				logError(
+					"[reorg] 回滚失败，请从 _重组备份/ 恢复",
+					`${w.path}：${e instanceof Error ? e.message : String(e)}`,
+				);
+			}
+		}
+		return restored;
+	};
+
 	for (const a of plan.appends) {
 		if (!(await adapter.exists(a.path))) continue;
 		let content = "";
@@ -119,9 +141,13 @@ export async function executeReorg(
 		const newContent = `${content}${sep}${a.link}\n`;
 		try {
 			await adapter.write(a.path, newContent);
+			written.push({ path: a.path, original: content });
 			appended.push(a.path);
 		} catch (e) {
-			throw new Error(`写入 ${a.path} 失败：${(e as Error).message ?? e}`);
+			const restored = await rollback();
+			throw new Error(
+				`写入 ${a.path} 失败：${(e as Error).message ?? e}；已回滚 ${restored}/${written.length} 个已改文件`,
+			);
 		}
 	}
 
@@ -148,7 +174,7 @@ export async function runReorgWithNotice(
 		chronicle.opReorg(r.appended.length);
 		return true;
 	} catch (e) {
-		new Notice(`重组失败，未改动文件：${(e as Error).message ?? e}`);
+		new Notice(`重组失败，已回滚本次改动：${(e as Error).message ?? e}`);
 		logError("[reorg] 执行失败", e instanceof Error ? e.message : String(e));
 		auditLog.record({
 			op: "reorg",

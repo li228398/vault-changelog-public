@@ -202,7 +202,7 @@ export function buildDailyReport(input: DailyReportInput): DailyReport {
 			lines.push(`近 7 天里有 ${winDays} 天有记录，日均净${avg7 >= 0 ? "增" : "减"} ${fmtCount(Math.abs(Math.round(avg7)))} 字。`);
 		}
 		lines.push("空白也是节奏的一部分，明天写 100 字就能接上。");
-		sections.push({ icon: "🌙", title: "今天没有变动", lines });
+		sections.push({ icon: "moon", title: "今天没有变动", lines });
 		return {
 			date,
 			title,
@@ -275,7 +275,7 @@ export function buildDailyReport(input: DailyReportInput): DailyReport {
 	if (streak >= 2) {
 		overview.push(`这是连续第 ${streak} 天有记录。`);
 	}
-	sections.push({ icon: "📊", title: "今天发生了什么", lines: overview });
+	sections.push({ icon: "bar-chart-3", title: "今天发生了什么", lines: overview });
 
 	// ============ ② 节奏（时间线） ============
 	const stamps = dayChanges
@@ -313,7 +313,7 @@ export function buildDailyReport(input: DailyReportInput): DailyReport {
 					.join(" · ")}，属于随手记录型的一天。`,
 			);
 		}
-		sections.push({ icon: "⏱️", title: "写作节奏", lines: rhythm });
+		sections.push({ icon: "timer", title: "写作节奏", lines: rhythm });
 	}
 
 	// ============ ③ 变动构成 ============
@@ -335,7 +335,7 @@ export function buildDailyReport(input: DailyReportInput): DailyReport {
 			重构: "今天在搬动结构 —— 内容总量没怎么变，但顺序和组织改了。",
 		};
 		if (explain[parts[0][0]]) compose.push(explain[parts[0][0]]);
-		sections.push({ icon: "🧭", title: "变动的性质", lines: compose });
+		sections.push({ icon: "compass", title: "变动的性质", lines: compose });
 	}
 
 	// ============ ④ 逐篇详情 ============
@@ -366,7 +366,7 @@ export function buildDailyReport(input: DailyReportInput): DailyReport {
 			);
 		}
 	}
-	sections.push({ icon: "📄", title: "逐篇说明", lines: details });
+	sections.push({ icon: "file-text", title: "逐篇说明", lines: details });
 
 	// ============ ⑤ 值得注意 ============
 	const notes: string[] = [];
@@ -400,7 +400,7 @@ export function buildDailyReport(input: DailyReportInput): DailyReport {
 		);
 	}
 	if (notes.length) {
-		sections.push({ icon: "⚠️", title: "值得注意", lines: notes, tone: "warn" });
+		sections.push({ icon: "alert-triangle", title: "值得注意", lines: notes, tone: "warn" });
 	}
 
 	// ============ ⑥ 放进本月看 ============
@@ -425,7 +425,7 @@ export function buildDailyReport(input: DailyReportInput): DailyReport {
 		const rate = Math.round((monthDays / dayOfMonth) * 100);
 		ctx.push(`本月出勤率 ${rate}%（${dayOfMonth} 天里写了 ${monthDays} 天）。`);
 	}
-	sections.push({ icon: "🗓️", title: "放进本月看", lines: ctx, tone: "hint" });
+	sections.push({ icon: "calendar-days", title: "放进本月看", lines: ctx, tone: "hint" });
 
 	return { date, title, headline, sections, isEmpty: false };
 }
@@ -507,7 +507,7 @@ export function buildPeriodReport(input: PeriodInput): DailyReport {
 	const sections: ReportSection[] = [];
 	if (!inPeriod.length) {
 		sections.push({
-			icon: "🌙",
+			icon: "moon",
 			title: `${label}没有变动`,
 			lines: [`${from} 至 ${to} 这 ${label}没有留下任何变动记录，是个安静的旬。`],
 		});
@@ -554,7 +554,7 @@ export function buildPeriodReport(input: PeriodInput): DailyReport {
 			avgPerDay >= 0 ? "增" : "减"
 		} ${fmtCount(Math.abs(Math.round(avgPerDay)))} 字。`,
 	);
-	sections.push({ icon: "📊", title: `${label}发生了什么`, lines: overview });
+	sections.push({ icon: "bar-chart-3", title: `${label}发生了什么`, lines: overview });
 
 	// 逐篇详情（复用日报逻辑）
 	const evMap = new Map<string, string>();
@@ -584,7 +584,7 @@ export function buildPeriodReport(input: PeriodInput): DailyReport {
 			);
 		}
 	}
-	sections.push({ icon: "📄", title: "逐篇说明", lines: details });
+	sections.push({ icon: "file-text", title: "逐篇说明", lines: details });
 
 	// 值得注意（复用批量删除检测，按月数据、按旬区间）
 	const notes: string[] = [];
@@ -606,7 +606,7 @@ export function buildPeriodReport(input: PeriodInput): DailyReport {
 			notes.push(`本旬 ${pct}% 的字数变化集中在《${top.name}》上，其余文档只是顺手改了改。`);
 		}
 	}
-	if (notes.length) sections.push({ icon: "⚠️", title: "值得注意", lines: notes, tone: "warn" });
+	if (notes.length) sections.push({ icon: "alert-triangle", title: "值得注意", lines: notes, tone: "warn" });
 
 	return { date: from, title, headline, sections, isEmpty: false };
 }

@@ -1,7 +1,7 @@
 // 单文件历史 Modal（六·四）：版本链 / Diff / 恢复 / 忽略。被三视图复用。
 // 数据来自 ChangeSource.getFileHistory / getFileContent / getDiff / restoreVersion / ignoreVersion。
 
-import { App, Menu, Modal, Notice, TFile, normalizePath, Platform } from "obsidian";
+import { App, Menu, Modal, Notice, TFile, normalizePath, Platform, setIcon } from "obsidian";
 import type { ChangeSource, FileVersion } from "../models";
 import type { ChangelogStore } from "../store";
 import type VaultChangelog from "../main";
@@ -84,7 +84,9 @@ export class FileHistoryModal extends ModalShell {
 		const history = await this.src.getFileHistory(this.path);
 		this.versions = history.versions;
 		if (this.versions.length === 0) {
-			contentEl.appendChild(buildEmptyState({ icon: "clock", text: "暂无历史记录" }));
+			contentEl.appendChild(buildEmptyState({ icon: "clock", text: "暂无历史记录", sub: "这个文件还没有被变动追踪捕获；编辑并保存后再回来看。" }));
+			// P5b：这个模态的动作全在「⋯」里，底栏此前完全空着 —— 补一个明确出口
+			this.addFootClose();
 			return;
 		}
 		// 联动：优先选中调用方指定的版本（如按日日志点中的那次变更）
@@ -93,6 +95,13 @@ export class FileHistoryModal extends ModalShell {
 				this.versions.find((v) => v.ref === this.initialRef)) ||
 			this.versions[0];
 		this.render();
+		this.addFootClose();
+	}
+
+	/** P5b：底栏出口（动作项仍留在正文工具栏的「⋯」里，底栏只负责"看完能走"）。 */
+	private addFootClose(): void {
+		const close = this.footEl.createEl("button", { text: "关闭" });
+		close.addEventListener("click", () => this.close());
 	}
 
 	private render(): void {
@@ -108,7 +117,9 @@ export class FileHistoryModal extends ModalShell {
 		// 移动端折叠开关：仅移动端可见（CSS 控制），点击收起/展开版本链，给 diff 让出空间
 		const listToggle = layout.createDiv({ cls: "vc-version-list-toggle" });
 		listToggle.createSpan({ text: `版本 (${this.versions.length})` });
-		const listArrow = listToggle.createSpan({ cls: "vc-version-list-arrow", text: "▸" });
+		// P5b：▸/▾ 字符换成线性 chevron（字符随字号变基线、也不能着色）
+		const listArrow = listToggle.createSpan({ cls: "vc-version-list-arrow" });
+		setIcon(listArrow, "chevron-right");
 		// 左侧：版本链（移动端默认收起，桌面端不受影响，CSS 仅对移动端生效折叠）
 		// 移动端可选项：仅当移动端 + 设置选「同步事件流」时切换为横向事件流高密度布局
 		const eventLayout =
@@ -121,7 +132,8 @@ export class FileHistoryModal extends ModalShell {
 		listToggle.addEventListener("click", () => {
 			const collapsed = list.hasClass("vc-collapsed");
 			list.toggleClass("vc-collapsed", !collapsed);
-			listArrow.setText(collapsed ? "▾" : "▸");
+			listArrow.empty();
+			setIcon(listArrow, collapsed ? "chevron-down" : "chevron-right");
 		});
 		this.versions.forEach((v, idx) => {
 			// 相邻上一版本（versions 按时间倒序，idx+1 即更早一版）用于计算「版本差」
