@@ -16868,6 +16868,33 @@ body .vc-np-modal .vc-np-path {
 	color: var(--text-faint);
 	font-size: var(--vc-fs-xs);
 }
+/* 折叠行可展开：标签保持淡色，动作走强调色，避免整条看起来又变成"可点的卡片" */
+.vc-diff-gap-label {
+	color: var(--text-faint);
+}
+.vc-diff-gap-toggle {
+	margin-left: var(--vc-space-6);
+	padding: 0;
+	border: none;
+	background: none;
+	box-shadow: none;
+	color: var(--text-accent);
+	font-size: inherit;
+	line-height: inherit;
+	cursor: pointer;
+}
+.vc-diff-gap-toggle:hover {
+	text-decoration: underline;
+}
+.vc-diff-ctx-row {
+	padding: 0 var(--vc-space-8);
+	color: var(--text-muted);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.vc-diff-ctx-row.is-more {
+	color: var(--text-faint);
+}
 .vc-diff-note {
 	padding: var(--vc-space-6) var(--vc-space-8);
 	border-bottom: 1px solid var(--background-modifier-border);

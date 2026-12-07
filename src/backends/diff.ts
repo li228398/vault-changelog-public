@@ -225,16 +225,29 @@ export function diffWords(oldText: string, newText: string): DiffWord[] {
 		}
 	}
 	return out;
-}/** Unified tokenizer: CJK per character, rest split on whitespace; \n is kept as a token so line breaks survive. */
+}/**
+ * Unified tokenizer: CJK per character, rest split on whitespace; \n is kept as a token so line breaks survive.
+ *
+ * 2026-12-07 修正：此前先 push 全部 CJK 字、再 push 非 CJK 片段，token 顺序被打乱——
+ * 混排中英/标点的一行（`今天天气很好，适合出门`）渲染出来是 `今天天气很好适合出门 ，`，
+ * 逗号跑到行尾。词级高亮与「查找相似」都按 token 顺序拼接，所以这个顺序错会直接显示成错字。
+ * 改成单次扫描就地切分，顺序与原文一致。
+ */
 function tokenize(text: string): string[] {
 	if (!text) return [];
-	const cjk = text.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g);
 	const tokens: string[] = [];
-	if (cjk) tokens.push(...cjk);
-	const rest = text.replace(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g, " ");
-	const words = rest.split(/(\s+)/); // keep whitespace fragments (incl. \n) for natural spacing
-	for (const w of words) {
-		if (w.length > 0) tokens.push(w);
+	const re = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]|[^\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+/g;
+	let m: RegExpExecArray | null;
+	while ((m = re.exec(text)) !== null) {
+		const piece = m[0];
+		if (piece.length === 1) {
+			tokens.push(piece);
+			continue;
+		}
+		// 非 CJK 片段内部再按空白切开（` ，` 与换行各自成 token），但顺序保持不变。
+		for (const w of piece.split(/(\s+)/)) {
+			if (w.length > 0) tokens.push(w);
+		}
 	}
 	return tokens;
 }

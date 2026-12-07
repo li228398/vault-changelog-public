@@ -66,6 +66,10 @@ export function polyfillDom(): void {
 	if (!P.setAttr) P.setAttr = function (this: HTMLElement, k: string, v: unknown) { this.setAttribute(k, String(v)); return this; };
 	if (!P.setAttrs) P.setAttrs = function (this: HTMLElement, o: Record<string, unknown>) { for (const [k, v] of Object.entries(o)) this.setAttribute(k, String(v)); return this; };
 	if (!P.detach) P.detach = function (this: HTMLElement) { this.remove(); };
+	// Obsidian 的 appendText 在 jsdom 里没有同名方法（原生只有 append），落成文本节点即可。
+	if (!(P as any).appendText) {
+		(P as any).appendText = function (this: HTMLElement, t: unknown) { this.appendChild(document.createTextNode(String(t))); return this; };
+	}
 }
 
 /** 渲染产物体检：不应出现模板插值漏出的脏值。 */

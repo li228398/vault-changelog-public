@@ -96,4 +96,54 @@ describe("仅差异渲染器", () => {
 		renderDiffLite(box, "", big);
 		expect(box.textContent).toContain("仅比对前 1200 行");
 	});
+
+	// 2026-12-07 V1 P2：折叠行原来是死文字，读者想知道"改的是哪一段"只能切全文。
+	it("折叠的相同内容可展开成上下文，再点收起", () => {
+		const box = host();
+		const oldText = ["共同 1", "共同 2", "旧行", "共尾"].join("\n");
+		const newText = ["共同 1", "共同 2", "新行", "共尾"].join("\n");
+		renderDiffLite(box, oldText, newText);
+
+		const ctxBox = box.querySelector(".vc-diff-ctx-box") as HTMLElement;
+		expect(ctxBox).toBeTruthy();
+		expect(ctxBox.style.display).toBe("none");
+		expect(ctxBox.querySelectorAll(".vc-diff-ctx-row").length).toBe(2);
+
+		const toggle = box.querySelector(".vc-diff-gap-toggle") as HTMLElement;
+		expect(toggle.textContent).toBe("展开");
+		toggle.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+		expect(ctxBox.style.display).toBe("");
+		expect(toggle.textContent).toBe("收起");
+		expect(ctxBox.textContent).toContain("共同 1");
+
+		toggle.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+		expect(ctxBox.style.display).toBe("none");
+		expect(toggle.textContent).toBe("展开");
+	});
+
+	it("成对改动行做词级高亮：增行只出新增字、删行只出被删字", () => {
+		const box = host();
+		const oldText = "今天天气很好，适合出门";
+		const newText = "今天天气很糟，适合出门";
+		renderDiffLite(box, oldText, newText);
+
+		const del = box.querySelector(".vc-diff-line.is-del") as HTMLElement;
+		const add = box.querySelector(".vc-diff-line.is-add") as HTMLElement;
+		// 删行：整行仍是原文，只有"好"打了删除线
+		expect(del.textContent).toContain("今天天气很好，适合出门");
+		expect(del.querySelector(".vc-diff-del-inline")?.textContent).toBe("好");
+		expect(del.querySelector(".vc-diff-ins")).toBeNull();
+		// 增行：整行是新文，只有"糟"是新增片段
+		expect(add.textContent).toContain("今天天气很糟，适合出门");
+		expect(add.querySelector(".vc-diff-ins")?.textContent).toBe("糟");
+		expect(add.querySelector(".vc-diff-del-inline")).toBeNull();
+	});
+
+	it("增删行数不等（整段重写）不做词级高亮，避免错配成\"只改了一个词\"", () => {
+		const box = host();
+		renderDiffLite(box, "甲\n乙\n丙", "完全不同的三段话合成一行");
+		expect(box.querySelectorAll(".vc-diff-line").length).toBeGreaterThan(0);
+		expect(box.querySelector(".vc-diff-ins")).toBeNull();
+		expect(box.querySelector(".vc-diff-del-inline")).toBeNull();
+	});
 });
