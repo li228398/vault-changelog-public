@@ -91,6 +91,7 @@ import { recordUsage, trackCommandSpec } from "./core/usage-log";
 import { UsageLogModal } from "./ui/usage-log-modal";
 import { TodayModal } from "./ui/today-modal";
 import { diagnoseSwitcher, registerSidebarViewSwitcher } from "./ui/side-switcher";
+import { buildDiagnosticsReport } from "./core/diagnostics";
 import { DOC_DUP_VIEW_TYPE } from "./views/registry-constants";
 import { EditorDiffManager, editorDiffExtension } from "./ui/editor-diff";
 import { ChangeRulerManager, changeRulerExtension } from "./ui/change-ruler";
@@ -481,6 +482,15 @@ export default class VaultChangelog extends Plugin {
 				} catch {
 					new Notice(text, 15000);
 				}
+			},
+		});
+
+		// 报障：一键复制诊断包（环境 / 规模 / 脱敏设置 / 最近错误），用户直接粘给作者即可
+		this.addCommand({
+			id: "copy-diagnostics-bundle",
+			name: "更好的仓库：复制诊断包（报障用）",
+			callback: async () => {
+				await this.copyDiagnosticsBundle();
 			},
 		});
 
@@ -1984,6 +1994,58 @@ export default class VaultChangelog extends Plugin {
 	 * 导致「两个侧栏视图都变成主视图标签页、看板视图找不到」。此处只移除错位的 leaf，
 	 * 用户再次打开时会由 ensureSideLeaf 正确落到抽屉。
 	 */
+	/**
+	 * 报障闭环：把「环境 / 规模 / 脱敏设置 / 最近错误」拼成一段可复制文本。
+	 * 不写盘、不改库：唯一副作用是剪贴板 + 一条 Notice。
+	 */
+	async copyDiagnosticsBundle(): Promise<void> {
+		try {
+			const all = this.app.vault.getAllLoadedFiles();
+			let totalBytes = 0;
+			for (const f of all) {
+				const size = (f as { stat?: { size?: number } }).stat?.size;
+				if (typeof size === "number") totalBytes += size;
+			}
+			const folders = all.filter((f) => (f as { children?: unknown }).children !== undefined).length;
+			const platform = Platform.isMobile
+				? Platform.isIosApp
+					? "ios / 移动端"
+					: Platform.isAndroidApp
+						? "android / 移动端"
+						: "mobile / 移动端"
+				: Platform.isMacOS
+					? "macos / 桌面端"
+					: Platform.isWin
+						? "windows / 桌面端"
+						: Platform.isLinux
+							? "linux / 桌面端"
+							: "未知 / 桌面端";
+			const report = buildDiagnosticsReport({
+				env: {
+					pluginId: this.manifest.id,
+					pluginVersion: this.manifest.version,
+					obsidianVersion: String((this.app as { apiVersion?: string | number }).apiVersion ?? ""),
+					platform,
+					isMobile: Platform.isMobile,
+					vaultName: this.app.vault.getName(),
+				},
+				scale: {
+					markdownFiles: this.app.vault.getMarkdownFiles().length,
+					folders,
+					totalBytes,
+				},
+				settings: this.settings as unknown as Record<string, unknown>,
+				errors: ErrorLogManager.getInstance().getAll(),
+				now: new Date().toLocaleString(),
+			});
+			await navigator.clipboard.writeText(report);
+			new Notice(`诊断包已复制（${report.length} 字符，不含笔记正文）。直接粘贴给作者即可。`, 8000);
+		} catch (e) {
+			console.error("[diagnostics] 生成诊断包失败:", e);
+			new Notice("生成诊断包失败，详情见控制台。");
+		}
+	}
+
 	private reconcileMobileSidebarViews(): void {
 		if (!Platform.isMobile) return;
 		const { workspace } = this.app;
