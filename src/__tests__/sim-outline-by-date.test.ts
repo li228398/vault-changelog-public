@@ -541,7 +541,7 @@ describe("当日时间轴（2026-10-22）：按收录时刻分簇，形态可切
 		expect(rows[0].querySelector(".vc-obd-item-file")).toBeNull();
 		const srcs = [...rows[0].querySelectorAll(".vc-obd-tl-src-name")].map((n) => n.textContent);
 		expect(srcs).toEqual(["a.md", "b.md"]);
-		expect(rows[0].querySelector(".vc-obd-tl-count")?.textContent).toBe("3 条 · 2 个文档");
+		expect(rows[0].querySelector(".vc-obd-tl-count")?.textContent).toBe("3 条 · 2 篇");
 		// 形态持久化：视图重建后仍是时间轴
 		expect((v as any).plugin.settings.outlineGroupMode).toBe("timeline");
 	});

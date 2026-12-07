@@ -61,11 +61,27 @@ export function planNormalize(lines: string[]): NormalizePlan {
 		}
 	}
 	let inFence = false;
+	// 围栏要按「同字符 + 不短于起始」配对（与 core/block-ops、core/completion 同口径）。
+	// 只看奇偶的话：``` 块里出现一行 ~~~（比如一篇讲代码围栏的笔记）会被当成闭合，
+	// 后面的代码行就被当正文去改 # 层级了 —— 那是改坏别人的代码。
+	let fenceChar = "";
+	let fenceLen = 0;
 	let lastBookLine = -10;
 	for (let i = start; i < lines.length; i++) {
 		const line = lines[i];
-		if (FENCE_RE.test(line)) {
-			inFence = !inFence;
+		const fence = FENCE_RE.exec(line);
+		if (fence) {
+			const mark = fence[1];
+			const ch = mark[0];
+			if (!inFence) {
+				inFence = true;
+				fenceChar = ch;
+				fenceLen = mark.length;
+			} else if (ch === fenceChar && mark.length >= fenceLen) {
+				inFence = false;
+				fenceChar = "";
+				fenceLen = 0;
+			}
 			continue;
 		}
 		if (inFence) continue;

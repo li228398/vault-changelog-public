@@ -543,11 +543,14 @@ export class OutlineByDateView extends ItemView {
 			const head = scroll.createDiv({ cls: "vc-obd-group-head vc-obd-date-head" });
 			lay(head, { display: "flex", alignItems: "center", gap: "6px", padding: "4px 2px" });
 			head.createSpan({ text: `${g.date}`, cls: "vc-obd-date-label" });
-			head.createSpan({ text: `${g.items.length} 篇`, cls: "vc-obd-group-meta" });
+			head.createSpan({ text: `${g.items.length} 条`, cls: "vc-obd-group-meta" });
 			for (const e of g.items) {
 				const row = scroll.createDiv({ cls: "vc-obd-entry vc-obd-doc-entry" });
 				const label = (e.note ?? "").trim() || "（无标题）";
-				row.setText(`› ${label}`);
+				// 2026-12-07：字符「›」换成线性图标 —— 与折叠箭头同源，且不再随长标题一起被省略
+				const ico = row.createSpan({ cls: "vc-obd-doc-entry-ico" });
+				setIcon(ico, "chevron-right");
+				row.createSpan({ text: label, cls: "vc-obd-doc-entry-label" });
 				row.title = `跳到 ${path} 里的「${label}」`;
 				row.addEventListener("click", () => void this.jumpToHeading(path, label));
 			}
@@ -598,7 +601,7 @@ export class OutlineByDateView extends ItemView {
 		const files = new Set(dayEvents.map((e) => e.paths?.[0] ?? ""));
 		bar.createSpan({
 			cls: "vc-obd-mode-count",
-			text: `当日 ${dayEvents.length} 条 · ${files.size} 文件`,
+			text: `当日 ${dayEvents.length} 条 · ${files.size} 篇`,
 		});
 	}
 
@@ -627,12 +630,10 @@ export class OutlineByDateView extends ItemView {
 		// 月导航
 		const nav = wrap.createDiv({ cls: "vc-obd-cal-nav" });
 		lay(nav, { display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "4px" });
-		const prev = nav.createEl("button", { text: "‹", cls: "vc-tool-btn" });
+		const prev = iconBtn(nav, "chevron-left", "上个月", "vc-obd-cal-nav-btn", () => this.shiftMonth(-1));
 		const label = nav.createSpan({ text: `${this.year} 年 ${this.month} 月` });
 		vis(label, { fontSize: "12px", fontWeight: "600", color: "var(--text-normal)" });
-		const next = nav.createEl("button", { text: "›", cls: "vc-tool-btn" });
-		prev.addEventListener("click", () => this.shiftMonth(-1));
-		next.addEventListener("click", () => this.shiftMonth(1));
+		const next = iconBtn(nav, "chevron-right", "下个月", "vc-obd-cal-nav-btn", () => this.shiftMonth(1));
 
 		// 星期表头
 		const head = wrap.createDiv({ cls: "vc-obd-cal-head" });
@@ -658,7 +659,7 @@ export class OutlineByDateView extends ItemView {
 			const cell = grid.createDiv({ cls: "vc-obd-cal-cell" });
 			lay(cell, {
 				position: "relative", textAlign: "center", fontSize: "12px", cursor: "pointer",
-				padding: "6px 0", borderRadius: "7px", color: "var(--text-normal)",
+				padding: "6px 0", borderRadius: "8px", color: "var(--text-normal)",
 			});
 			// 2026-12-03 视觉重做：不再把整格染成色块（用户："日历看起来有些丑"）。
 			// 改成「日期数字 + 下面的小圆点」：圆点深浅表示当天条目量，日期本身保持干净；
@@ -787,7 +788,7 @@ export class OutlineByDateView extends ItemView {
 			name.title = file;
 			vis(name, {
 				// VC-19（2026-11-12）：vis() 带 !important，CSS 压不过内联字号，只能在 JS 里按端分流。
-				fontSize: isMobile() ? "14px" : "12.5px",
+				fontSize: isMobile() ? "15px" : "13px",
 				fontWeight: "600",
 				color: "var(--text-normal)",
 				flex: "1 1 auto",
@@ -805,8 +806,10 @@ export class OutlineByDateView extends ItemView {
 			vis(meta, { fontSize: isMobile() ? "12px" : "11px", color: "var(--text-muted)", flexShrink: "0" });
 			// 口径：当天该文件这几条**大纲章节**的篇幅合计（按行区间去重，不是整篇笔记）
 			meta.title = "当天该文件这几条大纲章节的篇幅合计（每节含子节、已去重；不是整篇笔记）";
-			const plus = gHead.createEl("button", { text: "＋", cls: "vc-tool-btn" });
+			const plus = gHead.createEl("button", { cls: "vc-tool-btn vc-tool-btn-icon" });
 			plus.title = `在 ${file} 下新建条目（日期=${this.selected}）`;
+			plus.setAttribute("aria-label", `在 ${file} 下新建条目`);
+			setIcon(plus, "plus");
 			plus.addEventListener("click", (e) => {
 				e.stopPropagation(); // 别让「＋新建」顺带把整组折叠了
 				void this.addItemFlow(file);
@@ -924,7 +927,7 @@ export class OutlineByDateView extends ItemView {
 			if (files.length > 1) row.addClass("is-group");
 			const collapsible = items.length > 3;
 			const head = body.createDiv({ cls: "vc-obd-tl-head" });
-			head.createSpan({ cls: "vc-obd-tl-count", text: `${items.length} 条 · ${files.length} 个文档` });
+			head.createSpan({ cls: "vc-obd-tl-count", text: `${items.length} 条 · ${files.length} 篇` });
 			const list = body.createDiv({ cls: "vc-obd-tl-list" });
 			if (collapsible) {
 				// 一簇 21 条时默认收起：时间轴的作用是"看清什么时候进来了什么"，不是再摊一遍列表
@@ -1337,7 +1340,7 @@ export class OutlineByDateView extends ItemView {
 		vis(note, {
 			// 261201 追加：↗ 按钮已移除、徽标很窄，标题不必独占一行；
 			// H1 徽标 + 标题同一行，只有极长标题才由 line-clamp 折到第二行。
-			flex: "1 1 auto", minWidth: "0", fontSize: isMobile() ? "14px" : "13px", color: "var(--text-normal)",
+			flex: "1 1 auto", minWidth: "0", fontSize: isMobile() ? "15px" : "13px", color: "var(--text-normal)",
 			// 最多两行（CSS line-clamp:2 接管 overflow），不再内联 nowrap / ellipsis。
 			whiteSpace: "normal",
 			lineHeight: "1.5", cursor: "pointer",
@@ -1358,7 +1361,7 @@ export class OutlineByDateView extends ItemView {
 		// —— 之前显示 "3 字" 就是因为只数了 `读书-08` 这几个字，用户当场发现不对。
 		const wc = wrap.createSpan({ text: "…", cls: "vc-obd-item-wc" });
 		wc.dataset.eid = ev.id;
-		vis(wc, { fontSize: isMobile() ? "12px" : "10.5px", color: "var(--text-faint)", flexShrink: "0", lineHeight: "1.5" });
+		vis(wc, { fontSize: isMobile() ? "12px" : "11px", color: "var(--text-faint)", flexShrink: "0", lineHeight: "1.5" });
 		wc.title = "这一节的篇幅（含子节与标题行），不是标题本身的字数，也不是今天新增的字数";
 
 		// 打磨（2026-10-15）：行内不再放「× 删除」——用户不会随手删内容，× 反而碍眼且容易误点。

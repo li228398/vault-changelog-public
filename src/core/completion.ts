@@ -37,7 +37,7 @@ export interface RankedCandidate extends CompletionCandidate {
 	 * 选中时才去给目标补 id（写回目标笔记），所以此时 text 还没定 ——
 	 * 这正是"任意一段话都能被 @ 搜到"的关键：候选来源是全库每一行，而不是已有锚点的块。
 	 */
-	blockLine?: { path: string; lineNo: number };
+	blockLine?: { path: string; lineNo: number; text?: string };
 }
 
 const WORD_RE = /[A-Za-z0-9_]+/g;
@@ -123,18 +123,25 @@ export function detectFence(
 	cursorLine: number,
 	cursorCh: number,
 ): { code: boolean; math: boolean } {
-	let fence = 0;
+	// 围栏按**类型分开计数**（2026-12-07）：混用 ``` 与 ~~~ 时，奇偶合并会把
+	// 「``` 开、~~~ 关」数成 2 → 判定「不在代码块内」，补全就弹进代码里了。
+	let fenceTick = 0;
+	let fenceTilde = 0;
 	let math = 0;
 	for (let i = 0; i <= cursorLine; i++) {
 		const line = lines[i] ?? "";
 		if (i === cursorLine) continue; // 当前行不完整，不参与围栏配对
-		if (/^\s*(```|~~~)/.test(line)) fence++;
+		if (/^\s*```/.test(line)) fenceTick++;
+		else if (/^\s*~~~/.test(line)) fenceTilde++;
 		if (/^\s*\$\$/.test(line)) math++;
 	}
 	// 行内代码：光标前的反引号为奇数
 	const before = (lines[cursorLine] ?? "").slice(0, cursorCh);
 	const ticks = (before.match(/`/g) ?? []).length;
-	return { code: fence % 2 === 1 || ticks % 2 === 1, math: math % 2 === 1 };
+	return {
+		code: fenceTick % 2 === 1 || fenceTilde % 2 === 1 || ticks % 2 === 1,
+		math: math % 2 === 1,
+	};
 }
 
 export interface PrefixTrigger {

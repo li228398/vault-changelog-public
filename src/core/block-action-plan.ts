@@ -138,7 +138,17 @@ export function planBatchDeletion(
 	blocks: { start: number; end: number }[],
 ): DeletePlan[] {
 	const out: DeletePlan[] = [];
-	for (const b of blocks) {
+	// 先并「首尾相接」的块：文末那一块删的时候要吃掉**前一行的换行**，
+	// 若不先并，相邻两块的 plan 会在那个换行处重叠 → 后一条被当成"重叠"丢掉，
+	// 于是用户选了两块、只删掉一块（2026-12-07 实测："甲段\n乙段" 两块一起删，乙段还在）。
+	// 只并 start === prev.end + 1 的真相邻块；真正重叠的非法输入仍按原规则丢弃。
+	const merged: { start: number; end: number }[] = [];
+	for (const b of [...blocks].sort((x, y) => x.start - y.start)) {
+		const last = merged[merged.length - 1];
+		if (last && b.start === last.end + 1) last.end = b.end;
+		else merged.push({ start: b.start, end: b.end });
+	}
+	for (const b of merged) {
 		const p = planDeletion(content, b.start, b.end);
 		if (p) out.push(p);
 	}

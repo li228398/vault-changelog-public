@@ -103,6 +103,11 @@ describe("智能补全：围栏判定", () => {
 		expect(r.code).toBe(false);
 		expect(r.math).toBe(false);
 	});
+	it("混用 ``` 与 ~~~ 时按类型分别配对（G-1：合并计数会把开/关数成一对）", () => {
+		// ``` 开、~~~ 关：旧的合并计数 = 2 → 误判「不在代码块内」，补全就会弹进代码里
+		expect(detectFence(["```", "code", "~~~", "还在代码里"], 3, 2).code).toBe(true);
+		expect(detectFence(["~~~", "code", "~~~", "已经关了"], 3, 2).code).toBe(false);
+	});
 });
 
 describe("智能补全：抑制（「不弹」优先于「弹」）", () => {

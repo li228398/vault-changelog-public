@@ -51,7 +51,7 @@ import {
 	trimWords,
 	type VaultWordAcc,
 } from "../core/vault-words";
-import { displayLine, pickLines } from "../core/block-lines";
+import { displayLine, pickLines, type FileLines, type LineHit } from "../core/block-lines";
 import { ensureBlockId, getBlockRefRuntime, warmBlockRefIndex } from "./block-ref-inline";
 import {
 	blockRefText,
@@ -348,6 +348,8 @@ export class VaultCompletionSuggest extends EditorSuggest<RankedCandidate> {
 	private vaultPersistAt = 0;
 	private vaultCache: { at: number; items: CompletionCandidate[] } | null = null;
 	private tagCache: { at: number; items: CompletionCandidate[] } | null = null;
+	/** 行级扫描的上次结果（query 前缀复用；只在 @ 模式用）。 */
+	private lineCache: { q: string; hits: LineHit[] } | null = null;
 
 	constructor(app: App, private plugin: VaultChangelog) {
 		super(app);
@@ -589,16 +591,13 @@ export class VaultCompletionSuggest extends EditorSuggest<RankedCandidate> {
 			//    候选此刻只有"文件 + 行号"，块 id 等选中时再补（ensureBlockId）。
 			if (q) {
 				const fuzzy = prepareFuzzySearch(q);
-				const hits = pickLines(rt.lines, cap, (text) => fuzzy(text)?.score ?? null);
-				const fromLines: RankedCandidate[] = hits.map((h) => ({
-					text: "",
-					display: displayLine(h.text, 48),
-					desc: `${h.path.split("/").pop() ?? h.path} · 第 ${h.lineNo + 1} 行`,
-					scope: "blockRef" as CompletionScopeId,
-					score: h.score,
-					scopes: ["blockRef"] as CompletionScopeId[],
-					blockLine: { path: h.path, lineNo: h.lineNo },
-				}));
+				const hits = this.pickLinesCached(
+					rt.lines,
+					q,
+					cap,
+					(text) => fuzzy(text)?.score ?? null,
+				);
+				const fromLines = lineHitsToCandidates(hits);
 				if (fromLines.length) return fromLines;
 				// 兜底：行级索引还没就绪（超大库被护栏跳过 / 首次未完成）→ 退回"已有锚点的块"
 				const fallback = this.anchorCandidates(
@@ -617,7 +616,7 @@ export class VaultCompletionSuggest extends EditorSuggest<RankedCandidate> {
 
 		// 只打了前缀、还没输入内容 → 直接列一份语义清单（像命令面板那样先给可选项）
 		if (semanticMode && !ctx.query.trim()) {
-			return this.semanticItems()
+			const items = this.semanticItems()
 				.map((c) => ({
 					...c,
 					score: 0.7 * (c.semantic ?? 0) + 0.3 * (c.prior ?? 0),
@@ -625,6 +624,20 @@ export class VaultCompletionSuggest extends EditorSuggest<RankedCandidate> {
 				}))
 				.sort((a, b) => b.score - a.score)
 				.slice(0, Math.min(cfg.maxSuggestions, this.limit));
+			// 空清单也要说一句：打了 `/` 却什么都不弹，用户会以为前缀坏了
+			if (!items.length) {
+				return [
+					{
+						text: "",
+						display: "还没有语义候选：先给笔记标主题或标签",
+						scope: "semantic",
+						score: 0,
+						scopes: ["semantic"],
+						none: true,
+					},
+				];
+			}
+			return items;
 		}
 
 		const cands: CompletionCandidate[] = [];
@@ -815,6 +828,38 @@ export class VaultCompletionSuggest extends EditorSuggest<RankedCandidate> {
 				scopes: ["blockRef"] as CompletionScopeId[],
 			};
 		});
+	}
+
+	/**
+	 * 行级扫描的**前缀复用**（G-1 可选①）：
+	 * 连着打字时本次 query 往往是上次的前缀 —— 在上次命中集里再过滤，
+	 * 就不必每次都把全库五万行重扫一遍（实测单次 32ms，fuzzy 更贵）。
+	 * 命中集不够用时退回全量扫描，绝不因为缓存丢结果。
+	 */
+	private pickLinesCached(
+		files: Iterable<[string, FileLines]>,
+		q: string,
+		cap: number,
+		scoreOf: (text: string) => number | null,
+	): LineHit[] {
+		const POOL = 200;
+		const prev = this.lineCache;
+		if (prev && q.startsWith(prev.q) && prev.hits.length >= cap) {
+			const narrowed: LineHit[] = [];
+			for (const h of prev.hits) {
+				const sc = scoreOf(h.text);
+				if (sc === null) continue;
+				narrowed.push({ ...h, score: sc });
+			}
+			if (narrowed.length >= cap) {
+				narrowed.sort((a, b) => b.score - a.score);
+				this.lineCache = { q, hits: narrowed.slice(0, POOL) };
+				return narrowed.slice(0, cap);
+			}
+		}
+		const hits = pickLines(files, POOL, scoreOf);
+		this.lineCache = { q, hits };
+		return hits.slice(0, cap);
 	}
 
 	/** 全库词候选：首次后台建索引（读盘 + 只扫改动过的文件），之后走缓存。 */
@@ -1043,15 +1088,26 @@ export class VaultCompletionSuggest extends EditorSuggest<RankedCandidate> {
 				this.close();
 				return;
 			}
-			const id = await ensureBlockId(this.plugin, f, bl.lineNo);
+			// 触发区间原文（await 之后要核对：用户可能已经接着打字了）
+			const expectRange = ctx.editor.getRange(ctx.start, ctx.end);
+			const id = await ensureBlockId(this.plugin, f, bl.lineNo, bl.text);
 			if (!id) {
-				new Notice("没能给目标块补上锚点，未插入引用");
+				new Notice("目标段落已变化，没找到可引用的块 —— 请重新搜一次");
 				this.close();
 				return;
 			}
 			const sourcePath = ctx.file?.path ?? "";
 			const linkpath = app.metadataCache.fileToLinktext(f, sourcePath);
-			ctx.editor.replaceRange(blockRefText(linkpath, id), ctx.start, ctx.end);
+			const text = blockRefText(linkpath, id);
+			// 异步窗口（读盘 + 写目标 + 刷索引）里用户很可能继续打字：
+			// 只有触发区间原封不动时才按原位替换，否则插到当前光标，绝不覆盖新输入。
+			const caret = ctx.editor.getCursor();
+			const untouched =
+				caret.line === ctx.end.line &&
+				caret.ch === ctx.end.ch &&
+				ctx.editor.getRange(ctx.start, ctx.end) === expectRange;
+			if (untouched) ctx.editor.replaceRange(text, ctx.start, ctx.end);
+			else ctx.editor.replaceRange(text, caret, caret);
 			this.close();
 		} catch (e) {
 			// 写目标笔记失败（只读 / 同步冲突）→ 明确告诉用户，别静默地"没反应"
@@ -1102,6 +1158,8 @@ export function insertCompletion(
  */
 export class CompletionManualModal extends SuggestModal<RankedCandidate> {
 	private pool: CompletionCandidate[] = [];
+	/** 设置里勾了块引用：输入时走行级索引（命令入口 / 移动端也能搜任意一段话） */
+	private blockRefOn = false;
 
 	constructor(
 		app: App,
@@ -1165,6 +1223,8 @@ export class CompletionManualModal extends SuggestModal<RankedCandidate> {
 			}
 		}
 		// 块引用：移动端 / 命令唤起的**唯一入口**（移动端默认不自动弹，没有这条等于没有）
+		this.blockRefOn = scopes.has("blockRef");
+		this.blockRefOn = scopes.has("blockRef");
 		if (scopes.has("blockRef")) {
 			try {
 				const app = this.plugin.app;
@@ -1200,6 +1260,13 @@ export class CompletionManualModal extends SuggestModal<RankedCandidate> {
 		const cfg = normalizeCompletion(this.plugin.settings.completion);
 		const cap = Math.min(cfg.maxSuggestions, HARD_LIMIT);
 		const q = (query ?? "").trim();
+		if (q && this.blockRefOn) {
+			// 与自动路径同一个行级索引：这里也能搜「任意一段话」，不是只有 30 个热门锚点
+			const rt = getBlockRefRuntime(this.plugin);
+			const fuzzy = prepareFuzzySearch(q);
+			const hits = pickLines(rt.lines, cap, (text) => fuzzy(text)?.score ?? null);
+			if (hits.length) return lineHitsToCandidates(hits);
+		}
 		if (!q) {
 			return this.pool
 				.map((c) => ({ ...c, score: c.prior ?? 0, scopes: [c.scope] }))
@@ -1222,8 +1289,58 @@ export class CompletionManualModal extends SuggestModal<RankedCandidate> {
 		if (item.none) return;
 		const cfg = normalizeCompletion(this.plugin.settings.completion);
 		const at = this.editor.getCursor();
-		insertCompletion(this.editor, item, at, at, cfg);
+		// 行级候选：与自动补全同一条路（先给目标补锚点，再插引用）
+		if (item.blockLine) {
+			void this.insertBlockLine(item, at);
+			return;
+		}
+		// 替换区 = 光标前的当前词：零宽插入会把「知识管」变成「知识管知识管理」
+		const start = this.replaceStartAt(at);
+		insertCompletion(this.editor, item, start, at, cfg);
 	}
+
+	/** 光标前连续词（英文数字 + 中日韩）的起点，与 onTrigger 的 WORD_AT_END 同口径。 */
+	private replaceStartAt(at: EditorPosition): EditorPosition {
+		const line = this.editor.getLine(at.line) ?? "";
+		const m = /[A-Za-z0-9_㐀-䶿一-鿿豈-﫿]+$/.exec(line.slice(0, at.ch));
+		return { line: at.line, ch: at.ch - (m ? m[0].length : 0) };
+	}
+
+	/** 行级块引用：补锚点后插到光标处（命令入口没有「触发区间」，只能是零宽）。 */
+	private async insertBlockLine(item: RankedCandidate, at: EditorPosition): Promise<void> {
+		const bl = item.blockLine;
+		const app = this.app;
+		const f = bl ? app.vault.getAbstractFileByPath(bl.path) : null;
+		if (!bl || !(f instanceof TFile)) return;
+		try {
+			const id = await ensureBlockId(this.plugin, f, bl.lineNo, bl.text);
+			if (!id) {
+				new Notice("目标段落已变化，没找到可引用的块 —— 请重新搜一次");
+				return;
+			}
+			const sourcePath = app.workspace.getActiveFile()?.path ?? "";
+			const linkpath = app.metadataCache.fileToLinktext(f, sourcePath);
+			this.editor.replaceRange(blockRefText(linkpath, id), at, at);
+		} catch (e) {
+			new Notice(`插入块引用失败：${e instanceof Error ? e.message : String(e)}`);
+		}
+	}
+}
+
+/**
+ * 行级命中 → 候选（自动补全与手动弹层共用，避免两处构造走偏）。
+ * 带 `text` 原文是为了选中时能核对「这一行还是不是当初那一行」（必修①）。
+ */
+function lineHitsToCandidates(hits: LineHit[]): RankedCandidate[] {
+	return hits.map((h) => ({
+		text: "",
+		display: displayLine(h.text, 48),
+		desc: `${h.path.split("/").pop() ?? h.path} · 第 ${h.lineNo + 1} 行`,
+		scope: "blockRef" as CompletionScopeId,
+		score: h.score,
+		scopes: ["blockRef"] as CompletionScopeId[],
+		blockLine: { path: h.path, lineNo: h.lineNo, text: h.text },
+	}));
 }
 
 /**
@@ -1234,7 +1351,7 @@ export class CompletionManualModal extends SuggestModal<RankedCandidate> {
 function renderCompletionItem(el: HTMLElement, item: RankedCandidate): void {
 	el.addClass("vc-completion-item");
 	if (item.none) {
-		el.createDiv({ cls: "vc-completion-none", text: "没有匹配的块" });
+		el.createDiv({ cls: "vc-completion-none", text: item.display ?? "没有匹配的块" });
 		return;
 	}
 	const label = SCOPE_LABEL[item.scope] ?? item.scope;

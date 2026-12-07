@@ -133,9 +133,13 @@ export function extractBlock(content: string, line: number): BlockInfo {
 	while (end + 1 < lines.length && lines[end + 1].trim() !== "") end++;
 
 	let heading: string | undefined;
+	// 注意：`start` 的上一行按定义就是空行（块边界），所以这里**不能**遇空行就 break，
+	// 否则 heading 永远是 undefined（2026-12-07 实测：任务中心「上方标题」一栏从来没显示过）。
+	// 正确做法：跳过空行继续往上找第一个标题；撞到 frontmatter 起点即停。
 	for (let i = start - 1; i >= 0; i--) {
 		const t = lines[i].trim();
-		if (t === "") break;
+		if (t === "") continue;
+		if (i === 0 && t === "---") break;
 		const h = /^(#{1,6})\s+(.*)$/.exec(t);
 		if (h) {
 			heading = h[2].trim();

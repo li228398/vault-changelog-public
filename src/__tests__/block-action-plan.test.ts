@@ -291,3 +291,31 @@ describe("块编辑（2026-10-25）", () => {
 		expect(normalizeBlockEditText("甲\n乙")).toBe("甲\n乙");
 	});
 });
+
+
+describe("planBatchDeletion：文末相邻块（G-3 回归）", () => {
+	it("无结尾换行时选中文末两块，两块都要删掉（曾只删掉第一块）", () => {
+		const content = "甲段\n乙段";
+		const plans = planBatchDeletion(content, [
+			{ start: 0, end: 0 },
+			{ start: 1, end: 1 },
+		]);
+		expect(plans.length).toBe(1);
+		expect(apply(content, plans)).toBe("");
+	});
+
+	it("有结尾换行时同样只出 1 个 plan，且删干净", () => {
+		const content = "甲段\n乙段\n";
+		const plans = planBatchDeletion(content, [
+			{ start: 0, end: 0 },
+			{ start: 1, end: 1 },
+		]);
+		expect(plans.length).toBe(1);
+		expect(apply(content, plans)).toBe("");
+	});
+
+	it("只有文末那一块时仍只删自己（不吃上一块）", () => {
+		const content = "甲段\n乙段";
+		expect(apply(content, planBatchDeletion(content, [{ start: 1, end: 1 }]))).toBe("甲段");
+	});
+});

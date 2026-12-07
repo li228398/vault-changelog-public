@@ -15516,6 +15516,11 @@ body .vc-np-digit:hover { border-color: var(--vc-clay) !important; background: c
 }
 .vc-tool-btn:hover { background: color-mix(in srgb, var(--background-secondary) 80%, var(--background-modifier-border)); }
 .vc-tool-btn-sm { padding: 2px 8px; font-size: var(--vc-fs-xs); }
+/* 图标按钮：单条操作（复制 / 贴图）不占文字宽度，线性图标跟随主题色 */
+.vc-tool-btn.vc-tool-btn-icon { display: inline-flex; align-items: center; justify-content: center; padding: 3px 6px; line-height: 1; }
+.vc-tool-btn.vc-tool-btn-icon svg { width: 14px; height: 14px; }
+/* 补锚点回执里的「撤销」：Notice 默认没有按钮位，给它一点距离，别贴着正文 */
+.vc-anchor-notice-undo { margin-left: var(--vc-space-10, 10px); }
 
 /* ═══ 阅读画像视图（独立 Tab，卡片式） ═══ */
 .vc-reading-profile {
@@ -24117,7 +24122,10 @@ body.is-mobile .vc-outline-by-date-view .vc-obd-btn-label {
 /* 「只看当前文档」条目原来写死 12px，比同视图普通模式（15px）小 3px，
    侧栏里几乎看不清；对齐普通模式并给足行距，间距仍一律走令牌。 */
 .vc-obd-date-label { font-weight: 600; font-size: var(--vc-fs-lg); }
-.vc-obd-doc-entry { padding: var(--vc-space-6) var(--vc-space-8); cursor: pointer; font-size: var(--vc-fs-xl); line-height: 1.45; }
+.vc-obd-doc-entry { display: flex; align-items: center; gap: var(--vc-space-6); padding: var(--vc-space-6) var(--vc-space-8); cursor: pointer; font-size: var(--vc-fs-xl); line-height: 1.45; }
+.vc-obd-doc-entry-ico { display: inline-flex; flex-shrink: 0; color: var(--text-faint); }
+.vc-obd-doc-entry-ico svg { width: 13px; height: 13px; }
+.vc-obd-doc-entry-label { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .vc-dsum-intro { margin: 0 0 var(--vc-space-10); color: var(--text-muted); font-size: 12px; line-height: 1.6; }
 .vc-dsum-body { max-height: 60vh; overflow-y: auto; display: flex; flex-direction: column; gap: var(--vc-space-10); }
 .vc-dsum-stats { display: flex; flex-wrap: wrap; gap: var(--vc-space-8); }
@@ -27683,4 +27691,62 @@ body.is-mobile .vc-ul-row .vc-ul-act { width: 32px; height: 32px; }
 .vc-home-curcell.is-link:focus-visible {
 	outline: 2px solid var(--interactive-accent);
 	outline-offset: 1px;
+}
+
+/* ==========================================================================
+   打印 / 导出 PDF 降级（2026-12-06 H-5）
+   纸面上：没有 hover、没有背景色（Chromium 默认不打印）、没有阴影位移。
+   本插件的正文标记全靠「12% 底色 + 左侧 3px 条」和「虚线/下划线」承载，
+   不显式处理的话导出 PDF 里 diff 只剩一条灰边、基线洗底全丢。
+   ========================================================================== */
+@media print {
+	/* ① 显式允许打印底色，并把透明度提一档：12% 在纸上几乎看不见 */
+	.vc-diff-add,
+	.vc-diff-del,
+	.vc-diff-add-block,
+	.vc-diff-del-block {
+		print-color-adjust: exact;
+		-webkit-print-color-adjust: exact;
+		box-shadow: none !important;
+		transform: none !important;
+		break-inside: avoid;
+	}
+	.vc-diff-add,
+	.vc-diff-add-block {
+		background-color: rgba(var(--vc-mark-add-rgb), 0.2) !important;
+		border-left-color: rgba(var(--vc-mark-add-rgb), 0.72) !important;
+	}
+	.vc-diff-del,
+	.vc-diff-del-block {
+		background-color: rgba(var(--vc-mark-del-rgb), 0.2) !important;
+		border-left-color: rgba(var(--vc-mark-del-rgb), 0.72) !important;
+	}
+
+	/* ② 跨文档命中 / 手动基线：灰蓝虚线在纸上是浅灰，加深；洗底不打印 → 改用内描边兜住"这是基准" */
+	.vc-xdup {
+		text-decoration-color: color-mix(in srgb, var(--vc-xdup) 78%, var(--text-normal));
+		text-decoration-thickness: 2px;
+	}
+	.vc-xdup-base {
+		background: transparent !important;
+		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--vc-xdup) 70%, transparent);
+		color: inherit;
+	}
+
+	/* ③ 划线：苔藓绿进灰度偏浅，photocopy 会丢；固定深一档，且不随 hover 变化 */
+	.markdown-rendered u,
+	.markdown-preview-view u,
+	.cm-line u {
+		text-decoration-color: color-mix(in srgb, var(--vc-moss) 86%, var(--text-normal));
+		text-decoration-thickness: 1.8px;
+		transition: none !important;
+	}
+
+	/* ④ 所有动画/过渡/悬浮位移在纸上无意义，一次性关掉（避免打印时抓到动画中间帧） */
+	[class^="vc-"],
+	[class*=" vc-"] {
+		animation: none !important;
+		transition: none !important;
+		transform: none !important;
+	}
 }

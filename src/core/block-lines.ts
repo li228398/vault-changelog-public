@@ -118,6 +118,25 @@ export function appendBlockId(content: string, lineNo: number, id: string): stri
 }
 
 /**
+ * 摘掉指定锚点（补锚点的撤销用，G-2 必修①）。
+ *
+ * 只认「行尾真是这枚 id」的那一行：找到第一处并去掉 ` ^id`，其余行原样返回。
+ * 返回 null = 这枚锚点已经不在（被用户改掉/删掉），调用方应提示而不是写空。
+ */
+export function removeBlockId(content: string, id: string): string | null {
+	if (!id) return null;
+	const arr = content.split("\n");
+	const suffix = " ^" + id;
+	for (let i = 0; i < arr.length; i++) {
+		if (arr[i].endsWith(suffix)) {
+			arr[i] = arr[i].slice(0, arr[i].length - suffix.length).replace(/\s+$/, "");
+			return arr.join("\n");
+		}
+	}
+	return null;
+}
+
+/**
  * 目标行所属块的**末行**（块 id 必须落在块末，否则 Obsidian 不认）。
  * 列表项落在本行，段落落在段末行 —— 与 a-outline 的 ensureBlockId 同口径。
  */
@@ -131,4 +150,27 @@ export function blockEndLine(
 		}
 	}
 	return lineNo;
+}
+
+/**
+ * 候选行是否**还**指向当初搜到的那段文本（行号漂移防护）。
+ *
+ * 行级索引存的是「行号 + 原文」，但选中时可能已经过去很久，或者文件在别的窗口 /
+ * 手机上被改过。行号一旦失效，后补的 `^id` 会被追加到一段完全无关的正文上 ——
+ * 引用看起来有效、实际指向错的段落，比不写更糟。
+ *
+ * 比对前先抹掉行尾锚点与多余空白：同一行被补过一次 `^sb-xxx` 不该算「变了」。
+ */
+export function lineStillMatches(content: string, lineNo: number, expectText: string): boolean {
+	const now = (content ?? "").split("\n")[lineNo];
+	if (now === undefined) return false;
+	return normalizeLineForCompare(now) === normalizeLineForCompare(expectText);
+}
+
+/** 比对用的行归一化：去行尾锚点、折叠空白、去首尾空白。 */
+export function normalizeLineForCompare(line: string): string {
+	return (line ?? "")
+		.replace(/\s*\^[A-Za-z0-9_-]+\s*$/, "")
+		.replace(/\s+/g, " ")
+		.trim();
 }

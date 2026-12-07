@@ -124,8 +124,12 @@ describe("变动日历 · 月视图折叠", () => {
 		const weeks = Array.from(r.querySelectorAll(".vc-cal-weeknum:not(.is-head)")) as HTMLElement[];
 		expect(weeks.length).toBe(5); // 2026-11 共 5 行
 		expect(weeks[0].textContent).toBe("第1周");
-		// 默认跟随今天：当前周（含 11-17）应被标记为 is-current
-		expect(r.querySelectorAll(".vc-cal-weeknum.is-current").length).toBeGreaterThanOrEqual(1);
+		// 默认跟随今天：只有「今天」落在 2026-11 时才会有且只有 1 个 is-current。
+		// 2026-12 起跑这条必然为 0（日期腐化）—— 按真实规则断言，不再写死 >=1。
+		const nowD = new Date();
+		// getMonth() 是 0-based：11 月 = 10（写成 11 会把 12 月也算成「在 11 月」）
+		const todayInNov = nowD.getFullYear() === 2026 && nowD.getMonth() === 10;
+		expect(r.querySelectorAll(".vc-cal-weeknum.is-current").length).toBe(todayInNov ? 1 : 0);
 
 		weeks[1].dispatchEvent(new MouseEvent("click", { bubbles: true }));
 		expect(v.selectedWeek).toBe("2026-11-09"); // 第 2 行的周一
@@ -135,6 +139,7 @@ describe("变动日历 · 月视图折叠", () => {
 		expect(chartHost.textContent).toContain("所选周变动");
 		expect(chartHost.textContent).toContain("11/9 – 11/15");
 		expect(chartHost.querySelector(".vc-wcc-timeline")).toBeTruthy();
+
 		expect(chartHost.querySelectorAll(".vc-wcc-tl-row").length).toBe(1);
 		expect(chartHost.textContent).toContain("周二记录.md");
 

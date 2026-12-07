@@ -59,9 +59,9 @@ describe("VC-15 标签树安全区落到内层滚动体", () => {
 
 describe("VC-19 跨文档大纲移动端字号", () => {
 	it("条目正文与字数按端分流（内联 !important，CSS 压不过）", () => {
-		// 2026-11-29 用户反馈字体偏小：桌面 12→13px，手机仍 14px。
-		expect(outline).toContain('isMobile() ? "14px" : "13px"');
-		expect(outline).toContain('isMobile() ? "12px" : "10.5px"');
+		// 2026-11-29 用户反馈字体偏小：桌面 12→13px；2026-12-07 手机 14→15 落回五档字阶。
+		expect(outline).toContain('isMobile() ? "15px" : "13px"');
+		expect(outline).toContain('isMobile() ? "12px" : "11px"');
 		expect(outline).toContain('from "../ui/responsive"');
 	});
 });

@@ -123,3 +123,16 @@ describe("S4 整批撤销事务", () => {
 		expect(settings.outlineCaptureEnabled).toBe(false);
 	});
 });
+
+
+describe("planNormalize：代码围栏按字符配对（G-3 回归）", () => {
+	it("反引号围栏里出现波浪线围栏，块内井号行仍不算标题", () => {
+		const lines = ["# 领域", "", "```md", "~~~", "# 代码里的井号", "~~~", "```", "", "## 真标题"];
+		expect(planNormalize(lines).changes.map((c) => c.line)).not.toContain(4);
+	});
+
+	it("波浪线围栏里出现反引号围栏，块内井号行也不算标题", () => {
+		const lines = ["# 领域", "", "~~~", "```", "# 代码里的井号", "```", "~~~"];
+		expect(planNormalize(lines).changes.map((c) => c.line)).not.toContain(4);
+	});
+});

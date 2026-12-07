@@ -191,20 +191,22 @@ if (this.listEl) this.renderList(this.listEl);
 			// 操作按钮
 			const btns = row.createDiv({ cls: "vc-error-btns" });
 
+			// 单条操作统一用图标按钮（与行首级别图标同一套 lucide），标题/读屏靠 aria-label 补
 			const copyBtn = btns.createEl("button", {
-				text: "复制",
-				cls: "vc-tool-btn vc-tool-btn-sm",
+				cls: "vc-tool-btn vc-tool-btn-sm vc-tool-btn-icon",
+				attr: { "aria-label": "复制这条日志", title: "复制这条日志" },
 			});
+			setIcon(copyBtn, "clipboard");
 			copyBtn.addEventListener("click", () =>
 				this.copyText(`${e.timestamp} [${e.level.toUpperCase()}] ${e.message}${e.detail ? "\n" + e.detail : ""}`)
 			);
 
 			// 粘贴截图按钮
 			const pasteImgBtn = btns.createEl("button", {
-				text: "📷 贴图",
-				cls: "vc-tool-btn vc-tool-btn-sm",
-				title: "粘贴剪贴板图片到此条日志",
+				cls: "vc-tool-btn vc-tool-btn-sm vc-tool-btn-icon",
+				attr: { "aria-label": "粘贴剪贴板图片到此条日志", title: "粘贴剪贴板图片到此条日志" },
 			});
+			setIcon(pasteImgBtn, "image");
 			pasteImgBtn.addEventListener("click", async () => await this.pasteImage(e.id));
 		}
 	}

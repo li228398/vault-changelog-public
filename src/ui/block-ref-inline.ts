@@ -39,6 +39,8 @@ import {
 	LINE_TOTAL_MAX,
 	appendBlockId,
 	blockEndLine,
+	removeBlockId,
+	lineStillMatches,
 	newBlockId,
 	parseLines,
 	type FileLines,
@@ -292,6 +294,8 @@ export async function ensureBlockId(
 	plugin: VaultChangelog,
 	file: TFile,
 	lineNo: number,
+	/** 候选来自索引那一刻的行文本：写入前用来核对这一行是否已被换掉 */
+	expectText?: string,
 ): Promise<string> {
 	const app = plugin.app as App;
 	const cache = app.metadataCache.getFileCache(file);
@@ -305,23 +309,71 @@ export async function ensureBlockId(
 	const id = newBlockId(used);
 	plugin.snapshot?.markSuppress(file.path);
 	let written = false;
+	let drifted = false;
 	// 写锁：补锚点改的是用户正文，与编辑器保存并发时会互相覆盖
 	await withFileWriteLock(file.path, () =>
 		app.vault.process(file, (data) => {
+			// 行号漂移防护（G-1 必修①）：候选只带「索引那一刻」的行号，
+			// 未保存编辑 / 暖机未覆盖 / 同步改动都可能让这一行换成别的内容。
+			// 宁可这次不写，也不能把锚点追加到无关段落（写错比不写更糟）。
+			if (expectText && !lineStillMatches(data, lineNo, expectText)) {
+				drifted = true;
+				return data;
+			}
 			const next = appendBlockId(data, endLine, id);
 			if (next === null) return data;
 			written = true;
 			return next;
 		})
 	);
+	// 行号漂移：不写、也不回退到「从 endLine 捞已有锚点」（那是另一段块的 id）
+	if (drifted) return "";
 	if (written) {
 		await refreshBlockRefFiles(plugin, [file.path]);
+		// G-2 必修①：diff 记录仍然抑制（否则每次 @ 都污染变更清单），但必须让用户看见这次写回
+		notifyAnchorBackfilled(plugin, file, endLine + 1, id);
 		return id;
 	}
 	// 没写（多半是这一行本来就有锚点，只是缓存还没更新）→ 把已有的 id 找出来复用
 	const line = (await app.vault.cachedRead(file).catch(() => "")).split("\n")[endLine] ?? "";
 	const m = /\s\^([A-Za-z0-9_-]+)\s*$/.exec(line);
 	return m ? m[1] : "";
+}
+
+/**
+ * 补锚点回执（G-2 必修①）：写入被 markSuppress 抑制了 diff，但正文凭空多一段 `^sb-`
+ * 仍要让人看见。8 秒内可撤销，撤销只摘这一枚锚点。
+ */
+function notifyAnchorBackfilled(plugin: VaultChangelog, file: TFile, lineNo: number, id: string): void {
+	const notice = new Notice(`已在《${file.basename}》第 ${lineNo} 行补锚点 ^${id}`, 8000);
+	const undo = notice.noticeEl.createEl("button", { text: "撤销", cls: "vc-anchor-notice-undo" });
+	undo.type = "button";
+	undo.addEventListener("click", (ev) => {
+		ev.preventDefault();
+		ev.stopPropagation();
+		notice.hide();
+		void undoAnchorBackfill(plugin, file, id);
+	});
+}
+
+/** 撤销补锚点：只摘这一枚 id，找不到就明说，不写空内容。 */
+async function undoAnchorBackfill(plugin: VaultChangelog, file: TFile, id: string): Promise<void> {
+	plugin.snapshot?.markSuppress(file.path);
+	let removed = false;
+	await withFileWriteLock(file.path, () =>
+		plugin.app.vault.process(file, (data) => {
+			const next = removeBlockId(data, id);
+			if (next === null) return data;
+			removed = true;
+			return next;
+		})
+	);
+	if (!removed) {
+		new Notice(`没找到 ^${id}，可能已经被你改掉或删掉了`);
+		return;
+	}
+	await refreshBlockRefFiles(plugin, [file.path]);
+	new Notice(`已撤销：《${file.basename}》的锚点 ^${id} 已移除`);
 }
 
 /** 请求所有编辑器重绘（索引变化后让 widget 重建） */

@@ -2,9 +2,11 @@ import {
 	appendBlockId,
 	blockEndLine,
 	displayLine,
+	lineStillMatches,
 	newBlockId,
 	parseLines,
 	pickLines,
+	removeBlockId,
 	type FileLines,
 } from "../core/block-lines";
 
@@ -96,6 +98,21 @@ describe("把 id 追加到块末行", () => {
 	});
 });
 
+describe("摘掉锚点（补锚点的撤销，G-2 必修①）", () => {
+	it("只摘行尾那一枚，别的行原样", () => {
+		expect(removeBlockId("甲\n乙 ^sb-abc123\n丙", "sb-abc123")).toBe("甲\n乙\n丙");
+	});
+
+	it("id 不在 → null（不写空内容）", () => {
+		expect(removeBlockId("甲 ^sb-other\n", "sb-abc123")).toBeNull();
+		expect(removeBlockId("甲\n", "")).toBeNull();
+	});
+
+	it("只摘第一处，保留其他锚点", () => {
+		expect(removeBlockId("甲 ^sb-x\n乙 ^sb-x\n", "sb-x")).toBe("甲\n乙 ^sb-x\n");
+	});
+});
+
 describe("块末行判定（id 必须落在块末，否则 Obsidian 不认）", () => {
 	const sections = [
 		{ type: "paragraph", position: { start: { line: 0 }, end: { line: 2 } } },
@@ -112,5 +129,20 @@ describe("块末行判定（id 必须落在块末，否则 Obsidian 不认）", 
 
 	it("不在任何 section 里 → 按本行处理", () => {
 		expect(blockEndLine(sections, 99)).toBe(99);
+	});
+});
+
+describe("行号漂移防护（G-1 必修①）：候选行是否还是当初那一行", () => {
+	it("同一行 → true；补过锚点也算同一行", () => {
+		expect(lineStillMatches("甲段\n乙段 ^sb-abc123", 1, "乙段")).toBe(true);
+	});
+
+	it("内容被换掉 / 行号越界 → false（宁可不写）", () => {
+		expect(lineStillMatches("甲\n乙", 1, "丙")).toBe(false);
+		expect(lineStillMatches("甲", 9, "甲")).toBe(false);
+	});
+
+	it("空白与列表符号差异不影响判定", () => {
+		expect(lineStillMatches("-   列表项", 0, "- 列表项")).toBe(true);
 	});
 });
